@@ -3,17 +3,56 @@
 import { useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Mail } from "lucide-react";
 import { FaFacebook } from "react-icons/fa";
 import { FcGoogle } from "react-icons/fc";
-import DemoForm from "./DemoForm";
+import { createClient } from "@/lib/supabase/client";
+import { isSupabaseConfigured } from "@/lib/supabase/config";
 
 const button = "flex w-full items-center justify-center gap-3 rounded-full border border-muted-gray/50 py-2.5 font-semibold hover:border-primary-accent";
+const input = "w-full rounded-full border border-muted-gray/50 px-4 py-2.5";
 
-export default function AuthCard({ mode }) {
+export default function AuthCard({ mode, next = "/" }) {
   const signUp = mode === "sign-up";
-  const [emailOpen, setEmailOpen] = useState(false);
+  const router = useRouter();
+  const [emailOpen, setEmailOpen] = useState(Boolean(next !== "/"));
   const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (e) => {
+    e.preventDefault();
+    setError("");
+    setNotice("");
+    if (!isSupabaseConfigured) return setError("Supabase isn't configured yet. Add your keys to .env.local.");
+    const form = new FormData(e.currentTarget);
+    const email = String(form.get("email")).trim();
+    const password = String(form.get("password"));
+    setBusy(true);
+    const supabase = createClient();
+    try {
+      if (signUp) {
+        const { data, error: err } = await supabase.auth.signUp({ email, password });
+        if (err) throw err;
+        if (data.session) {
+          router.push(next);
+          router.refresh();
+        } else {
+          setNotice("Almost there! Check your email for a confirmation link.");
+        }
+      } else {
+        const { error: err } = await supabase.auth.signInWithPassword({ email, password });
+        if (err) throw err;
+        router.push(next);
+        router.refresh();
+      }
+    } catch (err) {
+      setError(err.message || "Something went wrong. Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="px-4 py-12">
@@ -33,21 +72,24 @@ export default function AuthCard({ mode }) {
             <Mail size={20} /> Continue with Email
           </button>
           {emailOpen && (
-            <DemoForm message="Email sign-in isn't connected yet." className="space-y-3">
+            <form onSubmit={submit} className="space-y-3">
+              <input name="email" type="email" required autoComplete="email" placeholder="you@example.com" aria-label="Email address" className={input} />
               <input
-                autoFocus
-                type="email"
+                name="password"
+                type="password"
                 required
-                autoComplete="email"
-                placeholder="you@example.com"
-                aria-label="Email address"
-                className="w-full rounded-full border border-muted-gray/50 px-4 py-2.5"
+                minLength={6}
+                autoComplete={signUp ? "new-password" : "current-password"}
+                placeholder="Password"
+                aria-label="Password"
+                className={input}
               />
-              <button type="submit" className="w-full rounded-full bg-primary-accent py-2.5 font-semibold text-white hover:bg-primary-accent-hover">
-                {signUp ? "Sign Up" : "Sign In"}
+              <button type="submit" disabled={busy} className="w-full rounded-full bg-primary-accent py-2.5 font-semibold text-white hover:bg-primary-accent-hover disabled:opacity-60">
+                {busy ? "Please wait…" : signUp ? "Sign Up" : "Sign In"}
               </button>
-            </DemoForm>
+            </form>
           )}
+          {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
           <p role="status" className="text-sm font-semibold text-primary-accent-hover empty:hidden">{notice}</p>
           <p className="mt-2 text-center text-sm">
             {signUp ? "Already have an account?" : "New to StoryNest?"}{" "}

@@ -2,14 +2,17 @@ import HeroSection from "@/components/HeroSection";
 import ExploreAgeLevels from "@/components/ExploreAgeLevels";
 import BooksCarousel from "@/components/BooksCarousel";
 import WhyStorynest from "@/components/WhyStorynest";
-import { featuredBooks } from "@/data/booksData";
+import Notice from "@/components/Notice";
+import { getFeaturedBooks } from "@/lib/books";
 
-export default function HomePage() {
+export default async function HomePage() {
+  const { books, error } = await getFeaturedBooks();
   return (
     <>
       <HeroSection />
       <ExploreAgeLevels />
-      <BooksCarousel title="Featured Books" books={featuredBooks} />
+      {error && <Notice>Couldn&apos;t load books: {error}</Notice>}
+      {books.length > 0 && <BooksCarousel title="Featured Books" books={books} />}
       <WhyStorynest />
     </>
   );

@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Menu, Search, X } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
 
 const links = [
   { href: "/", label: "Home" },
@@ -14,7 +15,7 @@ const links = [
   { href: "/donate", label: "Donate" },
 ];
 
-export default function Header() {
+export default function Header({ signedIn = false, isAdmin = false }) {
   const router = useRouter();
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -28,6 +29,15 @@ export default function Header() {
     router.push(q ? `/books?q=${encodeURIComponent(q)}` : "/books");
     setMenuOpen(false);
   };
+
+  const signOut = async () => {
+    await createClient().auth.signOut();
+    setMenuOpen(false);
+    router.push("/");
+    router.refresh();
+  };
+
+  const navLinks = isAdmin ? [...links, { href: "/admin", label: "Admin" }] : links;
 
   const isActive = (href) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 
@@ -72,12 +82,20 @@ export default function Header() {
             )}
           </form>
 
-          <Link href="/sign-up" className="rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover">
-            Sign Up
-          </Link>
-          <Link href="/sign-in" className="rounded-full px-3 py-1.5 text-sm font-semibold hover:text-primary-accent">
-            Sign In
-          </Link>
+          {signedIn ? (
+            <button type="button" onClick={signOut} className="rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover">
+              Sign Out
+            </button>
+          ) : (
+            <>
+              <Link href="/sign-up" className="rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover">
+                Sign Up
+              </Link>
+              <Link href="/sign-in" className="rounded-full px-3 py-1.5 text-sm font-semibold hover:text-primary-accent">
+                Sign In
+              </Link>
+            </>
+          )}
         </div>
       </div>
 
@@ -92,7 +110,7 @@ export default function Header() {
           {menuOpen ? <X /> : <Menu />}
         </button>
         <ul className="hidden gap-8 font-semibold md:flex">
-          {links.map((l) => (
+          {navLinks.map((l) => (
             <li key={l.href}>
               <Link href={l.href} className={isActive(l.href) ? "text-primary-accent" : "hover:text-primary-accent"}>
                 {l.label}
@@ -105,7 +123,7 @@ export default function Header() {
 
       {menuOpen && (
         <ul className="space-y-1 px-4 pb-3 font-semibold md:hidden">
-          {links.map((l) => (
+          {navLinks.map((l) => (
             <li key={l.href}>
               <Link
                 href={l.href}

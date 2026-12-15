@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Backpack, Baby, BookOpen, Rocket, Sprout } from "lucide-react";
 
 const levels = [
@@ -14,12 +15,14 @@ export default function ExploreAgeLevels() {
       <h2 className="mb-8 text-center text-2xl font-bold md:text-3xl">Children’s eBooks by Age Level (1–14 Years)</h2>
       <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
         {levels.map(({ name, ages, text, Icon, style, tilt }, i) => (
-          <li key={name} className={`rounded-2xl p-5 text-center shadow-md transition-transform hover:rotate-0 ${style} ${tilt}`}>
+          <li key={name}>
+            <Link href={`/books?age=${i + 1}`} className={`block h-full rounded-2xl p-5 text-center shadow-md transition-transform hover:rotate-0 ${style} ${tilt}`}>
             <Icon className="mx-auto mb-3" size={36} aria-hidden="true" />
             <p className="text-xs font-bold uppercase tracking-wide">Level {i + 1}</p>
             <h3 className="mt-1 text-lg font-bold">{name}</h3>
             <p className="text-sm font-semibold">(Ages {ages})</p>
             <p className="mt-2 text-sm">{text}</p>
+            </Link>
           </li>
         ))}
       </ul>

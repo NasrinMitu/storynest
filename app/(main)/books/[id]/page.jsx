@@ -1,22 +1,18 @@
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import BookActions from "@/components/BookActions";
-import { books, getBookById } from "@/data/booksData";
-
-export const dynamicParams = false;
-
-export function generateStaticParams() {
-  return books.map((b) => ({ id: String(b.id) }));
-}
+import { Star } from "lucide-react";
+import { getBookWithPages } from "@/lib/books";
+import { AGE_LEVELS } from "@/lib/constants";
 
 export async function generateMetadata({ params }) {
   const { id } = await params;
-  return { title: getBookById(id)?.title };
+  return { title: (await getBookWithPages(id))?.title };
 }
 
 export default async function BookDetailsPage({ params }) {
   const { id } = await params;
-  const book = getBookById(id);
+  const book = await getBookWithPages(id);
   if (!book) notFound();
 
   return (
@@ -29,6 +25,12 @@ export default async function BookDetailsPage({ params }) {
           <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">{book.category}</p>
           <h1 className="text-3xl font-extrabold md:text-4xl">{book.title}</h1>
           <p className="mt-1 text-text-dark/70">by {book.author}</p>
+          <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold">
+            {AGE_LEVELS[book.ageLevel] && <span>Ages {AGE_LEVELS[book.ageLevel].ages}</span>}
+            {book.rating != null && (
+              <span className="flex items-center gap-1"><Star size={16} className="fill-secondary-accent text-secondary-accent" aria-hidden="true" />{Number(book.rating).toFixed(1)}</span>
+            )}
+          </p>
         </div>
         <BookActions key={book.id} id={book.id} title={book.title} />
         <p className="text-lg leading-relaxed">{book.description}</p>

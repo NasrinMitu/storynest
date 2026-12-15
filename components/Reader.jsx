@@ -22,6 +22,16 @@ export default function Reader({ book }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [turn]);
 
+  if (book.pages.length === 0) {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-primary-bg px-4 text-center">
+        <h1 className="text-2xl font-bold">{book.title}</h1>
+        <p>This story doesn&apos;t have any pages yet.</p>
+        <Link href={`/books/${book.id}`} className="rounded-full bg-primary-accent px-6 py-2 font-semibold text-white hover:bg-primary-accent-hover">Back to the book</Link>
+      </main>
+    );
+  }
+
   const current = book.pages[page];
   const chevron = "fixed top-1/2 z-10 -translate-y-1/2 rounded-full bg-white p-3 shadow-lg hover:bg-secondary-accent disabled:pointer-events-none disabled:opacity-30";
 

@@ -4,9 +4,8 @@ import Link from "next/link";
 import { Heart } from "lucide-react";
 import BookCard from "./BookCard";
 import { useFavorites } from "@/context/FavoritesContext";
-import { books } from "@/data/booksData";
 
-export default function FavoritesList() {
+export default function FavoritesList({ books }) {
   const { favorites, toggleFavorite, ready } = useFavorites();
   if (!ready) return <p role="status" className="py-16 text-center">Loading your favorites…</p>;
 
