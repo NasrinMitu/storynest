@@ -1,70 +1,480 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { motion } from "framer-motion";
-import { ChevronLeft, ChevronRight, Home } from "lucide-react";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Home,
+  ImageOff,
+  LayoutGrid,
+  Maximize,
+  Minimize,
+  Moon,
+  Proportions,
+  RectangleHorizontal,
+  Sun,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
+
+const PREFS_KEY = "storynest-reader-prefs";
+const FONT_SIZES = [
+  { id: "sm", label: "Small", cls: "text-xl lg:text-2xl" },
+  { id: "md", label: "Medium", cls: "text-2xl lg:text-4xl" },
+  { id: "lg", label: "Large", cls: "text-3xl lg:text-5xl" },
+];
+
+// Warm cream and warm dark themes (StoryNest palette). Class strings are written out in full so Tailwind can see them.
+const THEMES = {
+  light: {
+    root: "bg-[#FFF8F0] text-[#3D2C2E]",
+    bar: "bg-[#FFF8F0]/85 border-[#3D2C2E]/10",
+    btn: "border-[#3D2C2E]/20 hover:bg-[#FFD166]/40",
+    track: "bg-[#3D2C2E]/15",
+    well: "bg-[#3D2C2E]/10",
+    muted: "text-[#3D2C2E]/70",
+  },
+  dark: {
+    root: "bg-[#1E1B18] text-[#F5EDE2]",
+    bar: "bg-[#1E1B18]/85 border-[#F5EDE2]/15",
+    btn: "border-[#F5EDE2]/25 hover:bg-[#F5EDE2]/10",
+    track: "bg-[#F5EDE2]/20",
+    well: "bg-black/40",
+    muted: "text-[#F5EDE2]/70",
+  },
+};
+
+function IconButton({ label, onClick, pressed, active, theme, children, className = "" }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      aria-pressed={pressed}
+      className={`inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-full border px-2 text-sm font-bold transition-colors ${
+        active ? "border-transparent bg-[#FFD166] text-[#3D2C2E]" : theme.btn
+      } ${className}`}
+    >
+      {children}
+    </button>
+  );
+}
+
+function Illustration({ src, alt, fit, broken, onBroken, priority, sizes }) {
+  if (broken) {
+    return (
+      <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-center opacity-70">
+        <ImageOff aria-hidden="true" />
+        <span className="text-sm font-semibold">Illustration unavailable</span>
+      </div>
+    );
+  }
+  return (
+    <Image
+      src={src}
+      alt={alt}
+      fill
+      priority={priority}
+      sizes={sizes}
+      onError={onBroken}
+      className={fit === "cover" ? "object-cover" : "object-contain"}
+    />
+  );
+}
 
 export default function Reader({ book }) {
-  const [page, setPage] = useState(0);
-  const last = book.pages.length - 1;
+  const total = book.pages.length;
+  const last = total - 1;
+  const reduceMotion = useReducedMotion();
 
-  const turn = useCallback((step) => setPage((p) => Math.min(last, Math.max(0, p + step))), [last]);
+  const [view, setView] = useState({ page: 0, dir: 1 });
+  const [fontIdx, setFontIdx] = useState(1);
+  const [dark, setDark] = useState(false);
+  const [fit, setFit] = useState("cover");
+  const [speaking, setSpeaking] = useState(false);
+  const [canSpeak, setCanSpeak] = useState(false);
+  const [canFullscreen, setCanFullscreen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [broken, setBroken] = useState({});
 
+  const textPanelRef = useRef(null);
+  const trackRef = useRef(null);
+  const dragging = useRef(false);
+  const touchStart = useRef(null);
+  const prefsLoaded = useRef(false);
+
+  const { page, dir } = view;
+  const current = book.pages[page];
+  const theme = dark ? THEMES.dark : THEMES.light;
+
+  const goTo = useCallback(
+    (target) =>
+      setView((v) => {
+        const next = Math.min(last, Math.max(0, typeof target === "function" ? target(v.page) : target));
+        return next === v.page ? v : { page: next, dir: next > v.page ? 1 : -1 };
+      }),
+    [last],
+  );
+
+  // Browser-only features and saved preferences are read after mount, so server and client HTML match.
+  useEffect(() => {
+    setCanSpeak("speechSynthesis" in window && "SpeechSynthesisUtterance" in window);
+    setCanFullscreen(Boolean(document.fullscreenEnabled));
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(PREFS_KEY));
+      if (saved) {
+        if ([0, 1, 2].includes(saved.fontIdx)) setFontIdx(saved.fontIdx);
+        if (typeof saved.dark === "boolean") setDark(saved.dark);
+        if (saved.fit === "cover" || saved.fit === "contain") setFit(saved.fit);
+      }
+    } catch {
+      // Storage unavailable or corrupt; defaults are fine.
+    }
+    prefsLoaded.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!prefsLoaded.current) return;
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify({ fontIdx, dark, fit }));
+    } catch {
+      // Ignore storage errors.
+    }
+  }, [fontIdx, dark, fit]);
+
+  useEffect(() => {
+    const sync = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+
+  // Keyboard: arrows turn pages, Escape closes the thumbnail drawer.
   useEffect(() => {
     const onKey = (e) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
-      if (e.key === "ArrowLeft") turn(-1);
-      if (e.key === "ArrowRight") turn(1);
+      if (e.key === "ArrowLeft") goTo((p) => p - 1);
+      else if (e.key === "ArrowRight") goTo((p) => p + 1);
+      else if (e.key === "Escape") setDrawerOpen(false);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [turn]);
+  }, [goTo]);
 
-  if (book.pages.length === 0) {
+  // Stop reading aloud whenever the page changes, and when leaving the reader.
+  useEffect(() => {
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+    window.scrollTo(0, 0);
+    if (textPanelRef.current) textPanelRef.current.scrollTop = 0;
+  }, [page]);
+
+  useEffect(() => {
+    const stop = () => window.speechSynthesis?.cancel();
+    window.addEventListener("pagehide", stop);
+    return () => {
+      window.removeEventListener("pagehide", stop);
+      stop();
+    };
+  }, []);
+
+  const toggleSpeech = () => {
+    const synth = window.speechSynthesis;
+    if (speaking) {
+      synth.cancel();
+      setSpeaking(false);
+      return;
+    }
+    const utterance = new SpeechSynthesisUtterance(current.text);
+    utterance.rate = 0.9;
+    utterance.onend = () => setSpeaking(false);
+    utterance.onerror = () => setSpeaking(false);
+    synth.cancel();
+    synth.speak(utterance);
+    setSpeaking(true);
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+  };
+
+  // Progress bar: click or drag to jump to a page.
+  const pageFromX = (x) => {
+    const r = trackRef.current.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (x - r.left) / (r.width || 1)));
+    return Math.round(ratio * last);
+  };
+  const onScrubDown = (e) => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragging.current = true;
+    goTo(pageFromX(e.clientX));
+  };
+  const onScrubMove = (e) => dragging.current && goTo(pageFromX(e.clientX));
+  const onScrubUp = () => {
+    dragging.current = false;
+  };
+  const onScrubKey = (e) => {
+    if (e.key === "Home") {
+      e.preventDefault();
+      goTo(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      goTo(last);
+    }
+  };
+
+  // Swipe: left = next page, right = previous page. Ignored on the progress bar and thumbnail drawer.
+  const onTouchStart = (e) => {
+    if (e.target.closest("[data-no-swipe]")) return (touchStart.current = null);
+    const t = e.touches[0];
+    touchStart.current = { x: t.clientX, y: t.clientY };
+  };
+  const onTouchEnd = (e) => {
+    const s = touchStart.current;
+    touchStart.current = null;
+    if (!s) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - s.x;
+    const dy = t.clientY - s.y;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) goTo((p) => (dx < 0 ? p + 1 : p - 1));
+  };
+
+  if (total === 0) {
     return (
       <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-primary-bg px-4 text-center">
         <h1 className="text-2xl font-bold">{book.title}</h1>
         <p>This story doesn&apos;t have any pages yet.</p>
-        <Link href={`/books/${book.id}`} className="rounded-full bg-primary-accent px-6 py-2 font-semibold text-white hover:bg-primary-accent-hover">Back to the book</Link>
+        <Link href={`/books/${book.id}`} className="rounded-full bg-primary-accent px-6 py-2 font-semibold text-white hover:bg-primary-accent-hover">
+          Back to the book
+        </Link>
       </main>
     );
   }
 
-  const current = book.pages[page];
-  const chevron = "fixed top-1/2 z-10 -translate-y-1/2 rounded-full bg-white p-3 shadow-lg hover:bg-secondary-accent disabled:pointer-events-none disabled:opacity-30";
+  const shift = reduceMotion ? 0 : 48;
+  const textVariants = {
+    enter: (d) => ({ opacity: 0, x: d * shift }),
+    center: { opacity: 1, x: 0 },
+    exit: (d) => ({ opacity: 0, x: -d * shift }),
+  };
+  const progress = last > 0 ? (page / last) * 100 : 100;
+  const fontSize = FONT_SIZES[fontIdx];
+  const nextFont = FONT_SIZES[(fontIdx + 1) % FONT_SIZES.length];
+  const pill = `inline-flex h-10 items-center gap-1 rounded-full border px-3 text-sm font-bold transition-colors disabled:pointer-events-none disabled:opacity-35 sm:px-4 ${theme.btn}`;
+  const edge = `fixed top-1/2 z-20 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border opacity-60 shadow transition hover:opacity-100 disabled:pointer-events-none disabled:opacity-0 lg:flex ${theme.bar} ${theme.btn}`;
+  const sizes = "(min-width: 1024px) 50vw, 100vw";
 
   return (
-    <main className="min-h-screen bg-primary-bg">
-      <h1 className="sr-only">{book.title}</h1>
-      <motion.div key={page} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="grid min-h-screen md:grid-cols-2">
-        <section className="order-2 flex flex-col items-center justify-center px-16 pb-24 pt-8 md:order-1 md:py-20">
-          <p className="mb-4 text-sm font-bold uppercase tracking-wide text-primary-accent">{book.title}</p>
-          <p className="max-w-md text-center text-2xl leading-relaxed md:text-3xl" aria-live="polite">{current.text}</p>
-          <p className="mt-8 text-sm text-text-dark/60">Page {page + 1} of {book.pages.length}</p>
-        </section>
-        <div className="relative order-1 min-h-[50vh] bg-secondary-accent/20 md:order-2">
-          <Image
-            src={current.illustration}
-            alt={`Illustration for page ${page + 1} of ${book.title}`}
-            fill
-            priority
-            sizes="(min-width: 768px) 50vw, 100vw"
-            className="object-contain p-4"
-          />
+    <main className={`relative min-h-screen ${theme.root}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      {/* ---------- Top bar ---------- */}
+      <header data-no-swipe className={`fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 border-b px-2 py-2 backdrop-blur sm:px-4 ${theme.bar}`}>
+        <div className="flex min-w-0 items-center gap-1 sm:gap-2">
+          <Link href={`/books/${book.id}`} aria-label="Back to book details" title="Back" className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-sm font-bold sm:px-3 ${theme.btn}`}>
+            <ArrowLeft size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">Back</span>
+          </Link>
+          <Link href="/" aria-label="Home" title="Home" className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-sm font-bold sm:px-3 ${theme.btn}`}>
+            <Home size={18} aria-hidden="true" />
+            <span className="hidden md:inline">Home</span>
+          </Link>
+          <h1 title={book.title} className="min-w-0 truncate pl-1 text-sm font-bold sm:text-base">{book.title}</h1>
         </div>
-      </motion.div>
 
-      <button type="button" onClick={() => turn(-1)} disabled={page === 0} aria-label="Previous page" className={`${chevron} left-3`}>
-        <ChevronLeft />
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+          {canSpeak && (
+            <IconButton theme={theme} label={speaking ? "Stop reading aloud" : "Read to me"} pressed={speaking} active={speaking} onClick={toggleSpeech} className={speaking ? "bg-[#06D6A0]!" : ""}>
+              {speaking ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
+            </IconButton>
+          )}
+          <IconButton theme={theme} label={`Text size: ${fontSize.label}. Click for ${nextFont.label}`} onClick={() => setFontIdx((i) => (i + 1) % FONT_SIZES.length)}>
+            <span aria-hidden="true">
+              A<span className="text-xs">a</span>
+              <span className="ml-0.5 text-[10px] uppercase">{fontSize.id}</span>
+            </span>
+          </IconButton>
+          <IconButton theme={theme} label={dark ? "Switch to day mode" : "Switch to bedtime mode"} pressed={dark} active={dark} onClick={() => setDark((d) => !d)}>
+            {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
+          </IconButton>
+          <IconButton theme={theme} label={fit === "cover" ? "Show the whole image" : "Fill the panel with the image"} pressed={fit === "contain"} active={fit === "contain"} onClick={() => setFit((f) => (f === "cover" ? "contain" : "cover"))}>
+            {fit === "cover" ? <Proportions size={18} aria-hidden="true" /> : <RectangleHorizontal size={18} aria-hidden="true" />}
+          </IconButton>
+          {canFullscreen && (
+            <IconButton theme={theme} label={fullscreen ? "Exit fullscreen" : "Fullscreen"} pressed={fullscreen} onClick={toggleFullscreen} className="max-sm:hidden">
+              {fullscreen ? <Minimize size={18} aria-hidden="true" /> : <Maximize size={18} aria-hidden="true" />}
+            </IconButton>
+          )}
+        </div>
+      </header>
+
+      {/* ---------- Open book: text left, full-bleed illustration right ---------- */}
+      <div className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
+        <section
+          ref={textPanelRef}
+          className="relative order-2 flex min-h-[50vh] flex-col px-8 pb-36 pt-10 sm:px-14 lg:order-1 lg:h-screen lg:overflow-y-auto lg:pb-32 lg:pt-24"
+        >
+          <div className="my-auto w-full">
+            <AnimatePresence mode="wait" custom={dir} initial={false}>
+              <motion.p
+                key={page}
+                custom={dir}
+                variants={textVariants}
+                initial="enter"
+                animate="center"
+                exit="exit"
+                transition={{ duration: reduceMotion ? 0 : 0.25, ease: "easeOut" }}
+                aria-live="polite"
+                className={`mx-auto max-w-xl whitespace-pre-line text-center leading-relaxed ${fontSize.cls}`}
+              >
+                {current.text}
+              </motion.p>
+            </AnimatePresence>
+          </div>
+          {/* soft shadow on the inner edge of the left page */}
+          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 hidden w-8 bg-gradient-to-r from-transparent to-black/10 lg:block" />
+        </section>
+
+        <div className={`relative order-1 h-[50vh] w-full overflow-hidden lg:order-2 lg:h-screen lg:border-l lg:border-black/20 ${theme.well}`}>
+          <AnimatePresence initial={false}>
+            <motion.div
+              key={page}
+              className="absolute inset-0"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: reduceMotion ? 0 : 0.35 }}
+            >
+              <Illustration
+                src={current.illustration}
+                alt={`Illustration for page ${page + 1} of ${book.title}`}
+                fit={fit}
+                priority
+                sizes={sizes}
+                broken={broken[current.illustration]}
+                onBroken={() => setBroken((b) => ({ ...b, [current.illustration]: true }))}
+              />
+            </motion.div>
+          </AnimatePresence>
+          {/* book-spine shadow down the centre seam (desktop) */}
+          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 hidden w-12 bg-gradient-to-r from-black/35 via-black/10 to-transparent lg:block" />
+        </div>
+      </div>
+
+      {/* ---------- Edge buttons (desktop) ---------- */}
+      <button type="button" data-no-swipe onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page (left edge)" className={`${edge} left-3`}>
+        <ChevronLeft aria-hidden="true" />
       </button>
-      <button type="button" onClick={() => turn(1)} disabled={page === last} aria-label="Next page" className={`${chevron} right-3`}>
-        <ChevronRight />
+      <button type="button" data-no-swipe onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page (right edge)" className={`${edge} right-3`}>
+        <ChevronRight aria-hidden="true" />
       </button>
-      <Link href="/" aria-label="Home" className="fixed bottom-4 right-4 z-10 rounded-full bg-primary-accent p-3 text-white shadow-lg hover:bg-primary-accent-hover">
-        <Home />
-      </Link>
+
+      {/* ---------- Thumbnail drawer + bottom bar ---------- */}
+      <AnimatePresence>
+        {drawerOpen && (
+          <motion.div
+            key="backdrop"
+            className="fixed inset-0 z-20 bg-black/30"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setDrawerOpen(false)}
+            data-no-swipe
+          />
+        )}
+      </AnimatePresence>
+
+      <div data-no-swipe className="fixed inset-x-0 bottom-0 z-30">
+        <AnimatePresence>
+          {drawerOpen && (
+            <motion.div
+              key="drawer"
+              role="dialog"
+              aria-label="Page thumbnails"
+              className={`max-h-[50vh] overflow-y-auto border-t p-4 backdrop-blur ${theme.bar} ${dark ? "bg-[#1E1B18]/95" : "bg-[#FFF8F0]/95"}`}
+              initial={{ y: reduceMotion ? 0 : "100%", opacity: reduceMotion ? 0 : 1 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: reduceMotion ? 0 : "100%", opacity: reduceMotion ? 0 : 1 }}
+              transition={{ duration: reduceMotion ? 0 : 0.25, ease: "easeOut" }}
+            >
+              <ul className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
+                {book.pages.map((p, i) => (
+                  <li key={i}>
+                    <button
+                      type="button"
+                      autoFocus={i === page}
+                      onClick={() => {
+                        goTo(i);
+                        setDrawerOpen(false);
+                      }}
+                      aria-label={`Go to page ${i + 1}`}
+                      aria-current={i === page ? "page" : undefined}
+                      className={`relative block aspect-[4/3] w-full overflow-hidden rounded-lg ${theme.well} ${
+                        i === page ? "ring-4 ring-[#FF6B6B]" : "ring-1 ring-black/10 hover:ring-2 hover:ring-[#FFD166]"
+                      }`}
+                    >
+                      {broken[p.illustration] ? (
+                        <span className="flex h-full items-center justify-center"><ImageOff size={18} aria-hidden="true" /></span>
+                      ) : (
+                        <Image src={p.illustration} alt="" fill sizes="160px" className="object-cover" onError={() => setBroken((b) => ({ ...b, [p.illustration]: true }))} />
+                      )}
+                      <span className="absolute bottom-1 left-1 rounded-full bg-[#3D2C2E]/80 px-2 py-0.5 text-xs font-bold text-white">{i + 1}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        <nav aria-label="Page navigation" className={`flex items-center gap-2 border-t px-2 py-2 backdrop-blur sm:gap-4 sm:px-4 ${theme.bar}`}>
+          <button type="button" className={pill} onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page">
+            <ChevronLeft size={18} aria-hidden="true" />
+            <span className="hidden sm:inline">Previous</span>
+          </button>
+
+          <div className="min-w-0 flex-1">
+            <p className={`mb-1 text-center text-xs font-bold ${theme.muted}`}>Page {page + 1} of {total}</p>
+            <div
+              ref={trackRef}
+              role="slider"
+              tabIndex={0}
+              aria-label="Reading progress"
+              aria-valuemin={1}
+              aria-valuemax={total}
+              aria-valuenow={page + 1}
+              aria-valuetext={`Page ${page + 1} of ${total}`}
+              onPointerDown={onScrubDown}
+              onPointerMove={onScrubMove}
+              onPointerUp={onScrubUp}
+              onPointerCancel={onScrubUp}
+              onKeyDown={onScrubKey}
+              className="relative flex h-6 cursor-pointer touch-none items-center"
+            >
+              <div className={`h-2 w-full overflow-hidden rounded-full ${theme.track}`}>
+                <div className="h-full rounded-full bg-[#FF6B6B]" style={{ width: `${progress}%` }} />
+              </div>
+              <div
+                aria-hidden="true"
+                className="absolute top-1/2 h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#FF6B6B] bg-[#FFD166] shadow"
+                style={{ left: `${progress}%` }}
+              />
+            </div>
+          </div>
+
+          <button type="button" className={pill} onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page">
+            <span className="hidden sm:inline">Next</span>
+            <ChevronRight size={18} aria-hidden="true" />
+          </button>
+          <IconButton theme={theme} label={drawerOpen ? "Close page thumbnails" : "Show page thumbnails"} pressed={drawerOpen} active={drawerOpen} onClick={() => setDrawerOpen((o) => !o)} className="h-10! min-w-10!">
+            <LayoutGrid size={20} aria-hidden="true" />
+          </IconButton>
+        </nav>
+      </div>
     </main>
   );
 }
