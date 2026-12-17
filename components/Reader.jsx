@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 
 const PREFS_KEY = "storynest-reader-prefs";
+const HINT_KEY = "storynest-reader-hint-seen";
 const FONT_SIZES = [
   { id: "sm", label: "Small", cls: "text-xl lg:text-2xl" },
   { id: "md", label: "Medium", cls: "text-2xl lg:text-4xl" },
@@ -32,7 +33,7 @@ const FONT_SIZES = [
 const THEMES = {
   light: {
     root: "bg-[#FFF8F0] text-[#3D2C2E]",
-    bar: "bg-[#FFF8F0]/85 border-[#3D2C2E]/10",
+    bar: "bg-[#FFF8F0]/90 border-[#3D2C2E]/10",
     btn: "border-[#3D2C2E]/20 hover:bg-[#FFD166]/40",
     track: "bg-[#3D2C2E]/15",
     well: "bg-[#3D2C2E]/10",
@@ -40,7 +41,7 @@ const THEMES = {
   },
   dark: {
     root: "bg-[#1E1B18] text-[#F5EDE2]",
-    bar: "bg-[#1E1B18]/85 border-[#F5EDE2]/15",
+    bar: "bg-[#1E1B18]/90 border-[#F5EDE2]/15",
     btn: "border-[#F5EDE2]/25 hover:bg-[#F5EDE2]/10",
     track: "bg-[#F5EDE2]/20",
     well: "bg-black/40",
@@ -102,6 +103,8 @@ export default function Reader({ book }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [broken, setBroken] = useState({});
+  const [showControls, setShowControls] = useState(true);
+  const [hint, setHint] = useState(false);
 
   const textPanelRef = useRef(null);
   const trackRef = useRef(null);
@@ -137,6 +140,19 @@ export default function Reader({ book }) {
       // Storage unavailable or corrupt; defaults are fine.
     }
     prefsLoaded.current = true;
+
+    // One-time hint (first visit only) that fades out by itself.
+    let timer;
+    try {
+      if (!window.localStorage.getItem(HINT_KEY)) {
+        window.localStorage.setItem(HINT_KEY, "1");
+        setHint(true);
+        timer = setTimeout(() => setHint(false), 2500);
+      }
+    } catch {
+      // No storage: skip the hint rather than showing it on every visit.
+    }
+    return () => clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -170,7 +186,6 @@ export default function Reader({ book }) {
   useEffect(() => {
     window.speechSynthesis?.cancel();
     setSpeaking(false);
-    window.scrollTo(0, 0);
     if (textPanelRef.current) textPanelRef.current.scrollTop = 0;
   }, [page]);
 
@@ -198,6 +213,15 @@ export default function Reader({ book }) {
     synth.speak(utterance);
     setSpeaking(true);
   };
+
+  // Tap or click the book to hide/show the bars. Ignored while the user is selecting text.
+  const toggleControls = () => {
+    if (window.getSelection()?.toString()) return;
+    setHint(false);
+    setDrawerOpen(false);
+    setShowControls((v) => !v);
+  };
+  const stop = (e) => e.stopPropagation();
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
@@ -267,13 +291,23 @@ export default function Reader({ book }) {
   const fontSize = FONT_SIZES[fontIdx];
   const nextFont = FONT_SIZES[(fontIdx + 1) % FONT_SIZES.length];
   const pill = `inline-flex h-10 items-center gap-1 rounded-full border px-3 text-sm font-bold transition-colors disabled:pointer-events-none disabled:opacity-35 sm:px-4 ${theme.btn}`;
-  const edge = `fixed top-1/2 z-20 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border opacity-60 shadow transition hover:opacity-100 disabled:pointer-events-none disabled:opacity-0 lg:flex ${theme.bar} ${theme.btn}`;
+  const edge = `fixed top-1/2 z-30 hidden h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full border shadow backdrop-blur-md transition-opacity duration-300 disabled:pointer-events-none disabled:opacity-0 lg:flex ${
+    showControls ? "opacity-60 hover:opacity-100" : "pointer-events-none opacity-0"
+  } ${theme.bar} ${theme.btn}`;
+  const barMotion = "transition-[transform,opacity] duration-300 ease-out motion-reduce:transition-none";
   const sizes = "(min-width: 1024px) 50vw, 100vw";
 
   return (
-    <main className={`relative min-h-screen ${theme.root}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+    <main className={`relative h-screen w-full overflow-hidden supports-[height:100dvh]:h-dvh ${theme.root}`} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
       {/* ---------- Top bar ---------- */}
-      <header data-no-swipe className={`fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 border-b px-2 py-2 backdrop-blur sm:px-4 ${theme.bar}`}>
+      <header
+        data-no-swipe
+        inert={!showControls}
+        onClick={stop}
+        className={`fixed inset-x-0 top-0 z-40 flex items-center justify-between gap-2 border-b px-2 py-2 backdrop-blur-md sm:px-4 ${barMotion} ${theme.bar} ${
+          showControls ? "translate-y-0 opacity-100" : "pointer-events-none -translate-y-full opacity-0"
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-1 sm:gap-2">
           <Link href={`/books/${book.id}`} aria-label="Back to book details" title="Back" className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-full border px-2 text-sm font-bold sm:px-3 ${theme.btn}`}>
             <ArrowLeft size={18} aria-hidden="true" />
@@ -313,10 +347,10 @@ export default function Reader({ book }) {
       </header>
 
       {/* ---------- Open book: text left, full-bleed illustration right ---------- */}
-      <div className="grid min-h-screen grid-cols-1 lg:grid-cols-2">
+      <div onClick={toggleControls} className="grid h-full w-full grid-cols-1 grid-rows-2 overflow-hidden lg:grid-cols-2 lg:grid-rows-1">
         <section
           ref={textPanelRef}
-          className="relative order-2 flex min-h-[50vh] flex-col px-8 pb-36 pt-10 sm:px-14 lg:order-1 lg:h-screen lg:overflow-y-auto lg:pb-32 lg:pt-24"
+          className="relative order-2 flex min-h-0 flex-col overflow-y-auto px-8 pb-28 pt-8 sm:px-14 lg:order-1 lg:pb-32 lg:pt-24"
         >
           <div className="my-auto w-full">
             <AnimatePresence mode="wait" custom={dir} initial={false}>
@@ -339,7 +373,7 @@ export default function Reader({ book }) {
           <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 hidden w-8 bg-gradient-to-r from-transparent to-black/10 lg:block" />
         </section>
 
-        <div className={`relative order-1 h-[50vh] w-full overflow-hidden lg:order-2 lg:h-screen lg:border-l lg:border-black/20 ${theme.well}`}>
+        <div className={`relative order-1 h-full w-full overflow-hidden lg:order-2 lg:border-l lg:border-black/20 ${theme.well}`}>
           <AnimatePresence initial={false}>
             <motion.div
               key={page}
@@ -366,10 +400,10 @@ export default function Reader({ book }) {
       </div>
 
       {/* ---------- Edge buttons (desktop) ---------- */}
-      <button type="button" data-no-swipe onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page (left edge)" className={`${edge} left-3`}>
+      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page (left edge)" className={`${edge} left-3`}>
         <ChevronLeft aria-hidden="true" />
       </button>
-      <button type="button" data-no-swipe onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page (right edge)" className={`${edge} right-3`}>
+      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page (right edge)" className={`${edge} right-3`}>
         <ChevronRight aria-hidden="true" />
       </button>
 
@@ -378,24 +412,32 @@ export default function Reader({ book }) {
         {drawerOpen && (
           <motion.div
             key="backdrop"
-            className="fixed inset-0 z-20 bg-black/30"
+            className="fixed inset-0 z-30 bg-black/30"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setDrawerOpen(false)}
+            onClick={(e) => {
+              e.stopPropagation();
+              setDrawerOpen(false);
+            }}
             data-no-swipe
           />
         )}
       </AnimatePresence>
 
-      <div data-no-swipe className="fixed inset-x-0 bottom-0 z-30">
+      <div
+        data-no-swipe
+        inert={!showControls}
+        onClick={stop}
+        className={`fixed inset-x-0 bottom-0 z-40 ${barMotion} ${showControls ? "translate-y-0 opacity-100" : "pointer-events-none translate-y-full opacity-0"}`}
+      >
         <AnimatePresence>
           {drawerOpen && (
             <motion.div
               key="drawer"
               role="dialog"
               aria-label="Page thumbnails"
-              className={`max-h-[50vh] overflow-y-auto border-t p-4 backdrop-blur ${theme.bar} ${dark ? "bg-[#1E1B18]/95" : "bg-[#FFF8F0]/95"}`}
+              className={`max-h-[50vh] overflow-y-auto border-t p-4 backdrop-blur-md ${theme.bar} ${dark ? "bg-[#1E1B18]/95" : "bg-[#FFF8F0]/95"}`}
               initial={{ y: reduceMotion ? 0 : "100%", opacity: reduceMotion ? 0 : 1 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: reduceMotion ? 0 : "100%", opacity: reduceMotion ? 0 : 1 }}
@@ -431,7 +473,7 @@ export default function Reader({ book }) {
           )}
         </AnimatePresence>
 
-        <nav aria-label="Page navigation" className={`flex items-center gap-2 border-t px-2 py-2 backdrop-blur sm:gap-4 sm:px-4 ${theme.bar}`}>
+        <nav aria-label="Page navigation" className={`flex items-center gap-2 border-t px-2 py-2 backdrop-blur-md sm:gap-4 sm:px-4 ${theme.bar}`}>
           <button type="button" className={pill} onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page">
             <ChevronLeft size={18} aria-hidden="true" />
             <span className="hidden sm:inline">Previous</span>
@@ -475,6 +517,22 @@ export default function Reader({ book }) {
           </IconButton>
         </nav>
       </div>
+
+      <AnimatePresence>
+        {hint && (
+          <motion.p
+            key="hint"
+            role="status"
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0 : 0.4 }}
+            className="pointer-events-none fixed left-1/2 top-20 z-40 -translate-x-1/2 whitespace-nowrap rounded-full bg-[#3D2C2E]/85 px-4 py-2 text-sm font-semibold text-white shadow-lg"
+          >
+            Tap anywhere to hide controls
+          </motion.p>
+        )}
+      </AnimatePresence>
     </main>
   );
 }
