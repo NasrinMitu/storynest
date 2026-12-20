@@ -1,7 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import DeleteBookButton from "@/components/admin/DeleteBookButton";
-import { PLACEHOLDER_COVER, AGE_LEVELS } from "@/lib/constants";
+import TemplateCard, { TemplateBadge } from "@/components/admin/TemplateCard";
+import { PLACEHOLDER_COVER, AGE_LEVELS, TEMPLATES } from "@/lib/constants";
 import { createClient } from "@/lib/supabase/server";
 
 export const metadata = { title: "Dashboard" };
@@ -10,7 +11,7 @@ export default async function AdminDashboard() {
   const supabase = await createClient();
   const { data: books, error } = await supabase
     .from("books")
-    .select("*, book_pages(illustration_url)")
+    .select("*, book_pages(illustration_url, secondary_illustration_url)")
     .order("created_at", { ascending: false });
 
   return (
@@ -22,16 +23,25 @@ export default async function AdminDashboard() {
         </Link>
       </div>
 
+      <section aria-labelledby="templates-heading" className="mb-8">
+        <h2 id="templates-heading" className="mb-3 text-xl font-bold">Create from Template</h2>
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          {Object.keys(TEMPLATES).map((t) => (
+            <TemplateCard key={t} template={t} href={`/admin/books/new?template=${t}`} />
+          ))}
+        </div>
+      </section>
+
       {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-4 text-red-700">Couldn&apos;t load books: {error.message}</p>}
 
       {!error && books.length === 0 ? (
         <p className="rounded-2xl bg-white p-10 text-center shadow">No books yet. Click “+ New Book” to add your first story.</p>
       ) : (
         <div className="overflow-x-auto rounded-2xl bg-white shadow">
-          <table className="w-full min-w-[44rem] text-left text-sm">
+          <table className="w-full min-w-[52rem] text-left text-sm">
             <thead className="bg-secondary-accent/30 text-xs uppercase tracking-wide">
               <tr>
-                {["Cover", "Title", "Author", "Category", "Age level", "Pages", "Featured", "Actions"].map((h) => (
+                {["Cover", "Title", "Author", "Category", "Template", "Age level", "Pages", "Featured", "Actions"].map((h) => (
                   <th key={h} scope="col" className="px-4 py-3">{h}</th>
                 ))}
               </tr>
@@ -47,6 +57,7 @@ export default async function AdminDashboard() {
                   <td className="px-4 py-3 font-semibold">{b.title}</td>
                   <td className="px-4 py-3">{b.author}</td>
                   <td className="px-4 py-3">{b.category}</td>
+                  <td className="px-4 py-3"><TemplateBadge template={b.template} /></td>
                   <td className="px-4 py-3">{b.age_level} <span className="text-text-dark/60">({AGE_LEVELS[b.age_level]?.ages})</span></td>
                   <td className="px-4 py-3">{b.book_pages.length}</td>
                   <td className="px-4 py-3">
@@ -55,7 +66,7 @@ export default async function AdminDashboard() {
                   <td className="px-4 py-3">
                     <span className="flex items-start gap-4">
                       <Link href={`/admin/books/${b.id}/edit`} className="font-semibold text-primary-accent hover:underline">Edit</Link>
-                      <DeleteBookButton id={b.id} title={b.title} urls={[b.cover_url, ...b.book_pages.map((p) => p.illustration_url)].filter(Boolean)} />
+                      <DeleteBookButton id={b.id} title={b.title} urls={[b.cover_url, ...b.book_pages.flatMap((p) => [p.illustration_url, p.secondary_illustration_url])].filter(Boolean)} />
                     </span>
                   </td>
                 </tr>

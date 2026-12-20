@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowDown, ArrowUp, ImagePlus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, ImagePlus, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { MEDIA_BUCKET } from "@/lib/supabase/config";
 import { mediaPathFromUrl } from "@/lib/media";
 import { splitStory } from "@/lib/splitStory";
-import { AGE_LEVELS, CATEGORIES } from "@/lib/constants";
+import { AGE_LEVELS, CATEGORIES, DEFAULT_TEMPLATE, TEMPLATES } from "@/lib/constants";
+import TemplateCard from "./TemplateCard";
 
 const MAX_BYTES = 10 * 1024 * 1024; // matches the bucket limit in schema.sql
 const input = "mt-1 w-full rounded-xl border border-muted-gray/50 bg-white px-3 py-2 font-normal";
@@ -18,10 +19,67 @@ let seq = 0;
 const newKey = () => `page-${++seq}`;
 const byName = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true });
 
-export default function BookBuilder({ initial }) {
+// One page (or one spread). `file/url/preview` is the main (left) image, `*2` is the right-hand image of an Open Spread.
+const blankPage = (over = {}) => ({
+  key: newKey(),
+  text: "",
+  file: null,
+  url: null,
+  preview: null,
+  file2: null,
+  url2: null,
+  preview2: null,
+  ...over,
+});
+
+// One image slot of an Open Spread card.
+function ImageSlot({ label, preview, alt, onPick, addLabel, onClear }) {
+  return (
+    <div className="space-y-2">
+      <p className="text-xs font-bold uppercase tracking-wide text-text-dark/60">{label}</p>
+      <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
+        {preview ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={preview} alt={alt} className="h-full w-full object-contain" />
+        ) : (
+          "No image"
+        )}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <label className={`${smallButton} cursor-pointer`}>
+          {preview ? "Replace" : addLabel}
+          <input type="file" accept="image/*" className="sr-only" onChange={(e) => { onPick(Array.from(e.target.files)); e.target.value = ""; }} />
+        </label>
+        {preview && onClear && (
+          <button type="button" className={`${smallButton} text-red-600`} onClick={onClear}>Remove right image</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function AltText({ label, value, onChange }) {
+  return (
+    <details className="rounded-xl border border-muted-gray/40 px-3 py-2">
+      <summary className="cursor-pointer text-sm font-semibold">
+        Optional Read-to-Me / Alt text{value.trim() && <span className="ml-2 text-xs font-bold text-support-green">added</span>}
+      </summary>
+      <textarea
+        aria-label={label}
+        className="mt-2 min-h-20 w-full rounded-xl border border-muted-gray/50 p-3"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Describe the picture, or type the words so “Read to Me” can say them aloud."
+      />
+    </details>
+  );
+}
+
+export default function BookBuilder({ initial, initialTemplate }) {
   const router = useRouter();
   const editing = Boolean(initial);
 
+  const [template, setTemplate] = useState(initial?.template ?? initialTemplate ?? DEFAULT_TEMPLATE);
   const [meta, setMeta] = useState({
     title: initial?.title ?? "",
     author: initial?.author ?? "",
@@ -32,7 +90,9 @@ export default function BookBuilder({ initial }) {
   });
   const [cover, setCover] = useState({ file: null, url: initial?.coverUrl ?? null, preview: initial?.coverUrl ?? null });
   const [pages, setPages] = useState(() =>
-    (initial?.pages ?? []).map((p) => ({ key: newKey(), text: p.text, file: null, url: p.illustration, preview: p.illustration })),
+    (initial?.pages ?? []).map((p) =>
+      blankPage({ text: p.text, url: p.illustration, preview: p.illustration, url2: p.secondary, preview2: p.secondary }),
+    ),
   );
   const [splitOpen, setSplitOpen] = useState(false);
   const [story, setStory] = useState("");
@@ -41,6 +101,10 @@ export default function BookBuilder({ initial }) {
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [saving, setSaving] = useState(false);
+
+  const isSplit = template === "split";
+  const isSpread = template === "double_image";
+  const unit = isSpread ? "Spread" : "Page";
 
   // Remember every blob: preview URL so they can be released when the page closes.
   const blobs = useRef(new Set());
@@ -58,6 +122,23 @@ export default function BookBuilder({ initial }) {
   };
 
   const setField = (k) => (e) => setMeta((m) => ({ ...m, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+
+  // Switching templates keeps the pages. Right-hand images only exist in Open Spread, so leaving it asks first.
+  const changeTemplate = (next) => {
+    if (next === template) return;
+    if (isSpread && pages.some((p) => p.preview2)) {
+      if (!window.confirm("Only Open Spread uses right-hand images. Switching will remove them from this book. Continue?")) return;
+      setPages((prev) =>
+        prev.map((p) => {
+          release(p.preview2);
+          return { ...p, file2: null, url2: null, preview2: null };
+        }),
+      );
+    }
+    setTemplate(next);
+    setSplitOpen(false);
+    setError("");
+  };
 
   // Keeps only usable image files and reports the rest.
   const pickImages = (fileList) => {
@@ -82,20 +163,63 @@ export default function BookBuilder({ initial }) {
   const addPages = (fileList) => {
     const files = pickImages(fileList).sort(byName);
     if (!files.length) return;
-    setPages((prev) => [...prev, ...files.map((file) => ({ key: newKey(), text: "", file, url: null, preview: preview(file) }))]);
+
+    if (!isSpread) {
+      const added = files.map((file) => blankPage({ file, preview: preview(file) }));
+      setPages((prev) => [...prev, ...added]);
+      return;
+    }
+
+    // Open Spread: pair files in order (1st = left, 2nd = right). A last spread that has no right image yet gets filled first.
+    const next = [...pages];
+    const queue = [...files];
+    const tail = next[next.length - 1];
+    if (tail && !tail.preview2) {
+      const file2 = queue.shift();
+      next[next.length - 1] = { ...tail, file2, url2: null, preview2: preview(file2) };
+    }
+    while (queue.length) {
+      const left = queue.shift();
+      const right = queue.shift();
+      next.push(blankPage({ file: left, preview: preview(left), ...(right ? { file2: right, preview2: preview(right) } : {}) }));
+    }
+    setPages(next);
   };
 
-  const replaceImage = (key, fileList) => {
+  // side 1 = main/left image, side 2 = right image of an Open Spread
+  const replaceImage = (key, fileList, side = 1) => {
     const [file] = pickImages(fileList);
     if (!file) return;
     setPages((prev) =>
       prev.map((p) => {
         if (p.key !== key) return p;
+        if (side === 2) {
+          release(p.preview2);
+          return { ...p, file2: file, preview2: preview(file) };
+        }
         release(p.preview);
         return { ...p, file, preview: preview(file) };
       }),
     );
   };
+
+  const clearRight = (key) =>
+    setPages((prev) =>
+      prev.map((p) => {
+        if (p.key !== key) return p;
+        release(p.preview2);
+        return { ...p, file2: null, url2: null, preview2: null };
+      }),
+    );
+
+  const swapSides = (key) =>
+    setPages((prev) =>
+      prev.map((p) =>
+        p.key === key
+          ? { ...p, file: p.file2, url: p.url2, preview: p.preview2, file2: p.file, url2: p.url, preview2: p.preview }
+          : p,
+      ),
+    );
 
   const setText = (key, text) => setPages((prev) => prev.map((p) => (p.key === key ? { ...p, text } : p)));
 
@@ -110,7 +234,9 @@ export default function BookBuilder({ initial }) {
 
   const removePage = (key) =>
     setPages((prev) => {
-      release(prev.find((p) => p.key === key)?.preview);
+      const gone = prev.find((p) => p.key === key);
+      release(gone?.preview);
+      release(gone?.preview2);
       return prev.filter((p) => p.key !== key);
     });
 
@@ -122,7 +248,7 @@ export default function BookBuilder({ initial }) {
       const next = [...prev];
       chunks.forEach((text, i) => {
         if (next[i]) next[i] = { ...next[i], text };
-        else next.push({ key: newKey(), text, file: null, url: null, preview: null });
+        else next.push(blankPage({ text }));
       });
       return next;
     });
@@ -150,8 +276,8 @@ export default function BookBuilder({ initial }) {
     const category = meta.category.trim();
     if (!title || !author || !category) return setError("Title, author and category are required.");
     for (const [i, p] of pages.entries()) {
-      if (!p.file && !p.url) return setError(`Page ${i + 1} needs an image.`);
-      if (!p.text.trim()) return setError(`Page ${i + 1} needs some story text.`);
+      if (!p.file && !p.url) return setError(`${unit} ${i + 1} needs ${isSpread ? "a left" : "an"} image.`);
+      if (isSplit && !p.text.trim()) return setError(`Page ${i + 1} needs some story text.`);
     }
 
     setSaving(true);
@@ -168,17 +294,23 @@ export default function BookBuilder({ initial }) {
     };
 
     try {
-      const newCount = pages.filter((p) => p.file).length + (cover.file ? 1 : 0);
+      const newCount =
+        pages.filter((p) => p.file).length + (isSpread ? pages.filter((p) => p.file2).length : 0) + (cover.file ? 1 : 0);
       setStatus(newCount ? `Uploading ${newCount} image${newCount === 1 ? "" : "s"}…` : "Saving…");
 
-      // All uploads run in parallel; allSettled lets us clean up the ones that did succeed if another fails.
+      // Cover, page images and right-hand images all upload in parallel; allSettled lets us
+      // clean up the ones that did succeed if another fails.
       const results = await Promise.allSettled([
         cover.file ? upload(cover.file, "covers") : Promise.resolve(cover.url),
         ...pages.map((p) => (p.file ? upload(p.file, "pages") : Promise.resolve(p.url))),
+        ...(isSpread ? pages.map((p) => (p.file2 ? upload(p.file2, "pages") : Promise.resolve(p.preview2 ? p.url2 : null))) : []),
       ]);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
-      const [coverUrl, ...pageUrls] = results.map((r) => r.value);
+      const urls = results.map((r) => r.value);
+      const coverUrl = urls[0];
+      const pageUrls = urls.slice(1, 1 + pages.length);
+      const secondUrls = isSpread ? urls.slice(1 + pages.length) : [];
 
       setStatus("Saving…");
       const { error: err } = await supabase.rpc("save_book", {
@@ -191,15 +323,20 @@ export default function BookBuilder({ initial }) {
           description: meta.description.trim() || null,
           cover_url: coverUrl || null,
           featured: meta.featured,
+          template,
         },
-        p_pages: pages.map((p, i) => ({ text: p.text.trim(), illustration_url: pageUrls[i] })),
+        p_pages: pages.map((p, i) => ({
+          text: p.text.trim(),
+          illustration_url: pageUrls[i],
+          secondary_illustration_url: isSpread ? secondUrls[i] || null : null,
+        })),
       });
       if (err) throw new Error(err.message);
 
       // Saved. Delete images this edit no longer uses (best effort).
       if (editing) {
-        const keep = new Set([coverUrl, ...pageUrls]);
-        const stale = [initial.coverUrl, ...initial.pages.map((p) => p.illustration)]
+        const keep = new Set([coverUrl, ...pageUrls, ...secondUrls]);
+        const stale = [initial.coverUrl, ...initial.pages.flatMap((p) => [p.illustration, p.secondary])]
           .filter((u) => u && !keep.has(u))
           .map(mediaPathFromUrl)
           .filter(Boolean);
@@ -216,6 +353,14 @@ export default function BookBuilder({ initial }) {
     }
   };
 
+  const moveButtons = (p, i) => (
+    <>
+      <button type="button" className={smallButton} disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={16} aria-hidden="true" /> Move up</button>
+      <button type="button" className={smallButton} disabled={i === pages.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16} aria-hidden="true" /> Move down</button>
+      <button type="button" className={`${smallButton} text-red-600`} onClick={() => removePage(p.key)}><Trash2 size={16} aria-hidden="true" /> Remove</button>
+    </>
+  );
+
   return (
     <form onSubmit={save} className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -225,6 +370,16 @@ export default function BookBuilder({ initial }) {
 
       <fieldset disabled={saving} className="grid gap-6 rounded-2xl bg-white p-6 shadow md:grid-cols-[1fr_240px]">
         <legend className="sr-only">Book details</legend>
+
+        <div className="md:col-span-2">
+          <p id="template-label" className="text-sm font-semibold">Book template</p>
+          <div role="group" aria-labelledby="template-label" className="mt-2 grid gap-3 md:grid-cols-3">
+            {Object.keys(TEMPLATES).map((t) => (
+              <TemplateCard key={t} template={t} selected={template === t} onSelect={changeTemplate} />
+            ))}
+          </div>
+        </div>
+
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-semibold sm:col-span-2">Title
             <input className={input} value={meta.title} onChange={setField("title")} required />
@@ -269,13 +424,15 @@ export default function BookBuilder({ initial }) {
 
       <section className="space-y-4" aria-labelledby="pages-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <h2 id="pages-heading" className="text-2xl font-bold">Pages <span className="text-base font-normal text-text-dark/60">({pages.length})</span></h2>
-          <button type="button" onClick={() => setSplitOpen((v) => !v)} aria-expanded={splitOpen} className={smallButton}>
-            {splitOpen ? "Hide" : "Paste Full Story"}
-          </button>
+          <h2 id="pages-heading" className="text-2xl font-bold">{isSpread ? "Spreads" : "Pages"} <span className="text-base font-normal text-text-dark/60">({pages.length})</span></h2>
+          {isSplit && (
+            <button type="button" onClick={() => setSplitOpen((v) => !v)} aria-expanded={splitOpen} className={smallButton}>
+              {splitOpen ? "Hide" : "Paste Full Story"}
+            </button>
+          )}
         </div>
 
-        {splitOpen && (
+        {isSplit && splitOpen && (
           <div className="space-y-3 rounded-2xl bg-secondary-accent/25 p-5">
             <label className="block text-sm font-semibold">Paste the whole story
               <textarea className={input} rows={8} value={story} onChange={(e) => setStory(e.target.value)} placeholder="Once upon a time…" />
@@ -292,45 +449,111 @@ export default function BookBuilder({ initial }) {
 
         <label {...dropHandlers(addPages)} className="flex cursor-pointer flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-muted-gray bg-white p-8 text-center hover:border-primary-accent">
           <ImagePlus aria-hidden="true" />
-          <span className="font-semibold">Drop all page illustrations here, or click to choose</span>
-          <span className="text-sm text-text-dark/60">New files are sorted by name (2.png before 10.png) and added at the end.</span>
+          {isSplit && (
+            <>
+              <span className="font-semibold">Drop all page illustrations here, or click to choose</span>
+              <span className="text-sm text-text-dark/60">New files are sorted by name (2.png before 10.png) and added at the end.</span>
+            </>
+          )}
+          {isSpread && (
+            <>
+              <span className="font-semibold">Drop all spread images here, or click to choose</span>
+              <span className="text-sm text-text-dark/60">Files are sorted by name (2.png before 10.png), then paired into spreads: 1st = left page, 2nd = right page, and so on.</span>
+            </>
+          )}
+          {template === "full_image" && (
+            <>
+              <span className="font-semibold">Drop all page images here, or click to choose</span>
+              <span className="text-sm text-text-dark/60">New files are sorted by name (2.png before 10.png) and added at the end, one page per image.</span>
+            </>
+          )}
           <input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { addPages(Array.from(e.target.files)); e.target.value = ""; }} />
         </label>
 
         <ol className="space-y-4">
-          {pages.map((p, i) => (
-            <li key={p.key} className="grid gap-4 rounded-2xl bg-white p-4 shadow md:grid-cols-[220px_1fr]">
-              <div className="space-y-2">
-                <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1}</p>
-                <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
-                  {p.preview ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={p.preview} alt={`Illustration for page ${i + 1}`} className="h-full w-full object-contain" />
-                  ) : (
-                    "No image yet"
-                  )}
+          {pages.map((p, i) =>
+            isSplit ? (
+              <li key={p.key} className="grid gap-4 rounded-2xl bg-white p-4 shadow md:grid-cols-[220px_1fr]">
+                <div className="space-y-2">
+                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1}</p>
+                  <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
+                    {p.preview ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={p.preview} alt={`Illustration for page ${i + 1}`} className="h-full w-full object-contain" />
+                    ) : (
+                      "No image yet"
+                    )}
+                  </div>
+                  <label className={`${smallButton} cursor-pointer`}>
+                    {p.preview ? "Replace image" : "Add image"}
+                    <input type="file" accept="image/*" className="sr-only" onChange={(e) => { replaceImage(p.key, Array.from(e.target.files)); e.target.value = ""; }} />
+                  </label>
                 </div>
-                <label className={`${smallButton} cursor-pointer`}>
-                  {p.preview ? "Replace image" : "Add image"}
-                  <input type="file" accept="image/*" className="sr-only" onChange={(e) => { replaceImage(p.key, Array.from(e.target.files)); e.target.value = ""; }} />
-                </label>
-              </div>
-              <div className="flex flex-col gap-3">
-                <textarea
-                  aria-label={`Story text for page ${i + 1}`}
-                  className="min-h-32 w-full flex-1 rounded-xl border border-muted-gray/50 p-3"
-                  value={p.text}
-                  onChange={(e) => setText(p.key, e.target.value)}
-                  placeholder="Write what happens on this page…"
-                />
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" className={smallButton} disabled={i === 0} onClick={() => move(i, -1)}><ArrowUp size={16} aria-hidden="true" /> Move up</button>
-                  <button type="button" className={smallButton} disabled={i === pages.length - 1} onClick={() => move(i, 1)}><ArrowDown size={16} aria-hidden="true" /> Move down</button>
-                  <button type="button" className={`${smallButton} text-red-600`} onClick={() => removePage(p.key)}><Trash2 size={16} aria-hidden="true" /> Remove</button>
+                <div className="flex flex-col gap-3">
+                  <textarea
+                    aria-label={`Story text for page ${i + 1}`}
+                    className="min-h-32 w-full flex-1 rounded-xl border border-muted-gray/50 p-3"
+                    value={p.text}
+                    onChange={(e) => setText(p.key, e.target.value)}
+                    placeholder="Write what happens on this page…"
+                  />
+                  <div className="flex flex-wrap gap-2">{moveButtons(p, i)}</div>
                 </div>
-              </div>
-            </li>
-          ))}
+              </li>
+            ) : isSpread ? (
+              <li key={p.key} className="space-y-3 rounded-2xl bg-white p-4 shadow">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Spread {i + 1}</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className={smallButton} disabled={!p.preview2} onClick={() => swapSides(p.key)}>
+                      <ArrowLeftRight size={16} aria-hidden="true" /> Swap sides
+                    </button>
+                    {moveButtons(p, i)}
+                  </div>
+                </div>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <ImageSlot
+                    label="Left page"
+                    preview={p.preview}
+                    alt={`Left image of spread ${i + 1}`}
+                    addLabel="Add Left Image"
+                    onPick={(files) => replaceImage(p.key, files, 1)}
+                  />
+                  <ImageSlot
+                    label="Right page"
+                    preview={p.preview2}
+                    alt={`Right image of spread ${i + 1}`}
+                    addLabel="Add Right Image"
+                    onPick={(files) => replaceImage(p.key, files, 2)}
+                    onClear={() => clearRight(p.key)}
+                  />
+                </div>
+                <AltText label={`Read-to-Me / alt text for spread ${i + 1}`} value={p.text} onChange={(t) => setText(p.key, t)} />
+              </li>
+            ) : (
+              <li key={p.key} className="grid gap-4 rounded-2xl bg-white p-4 shadow md:grid-cols-[minmax(0,420px)_1fr]">
+                <div className="space-y-2">
+                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1}</p>
+                  <div className="flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
+                    {p.preview ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={p.preview} alt={`Image for page ${i + 1}`} className="h-full w-full object-contain" />
+                    ) : (
+                      "No image yet"
+                    )}
+                  </div>
+                  <label className={`${smallButton} cursor-pointer`}>
+                    {p.preview ? "Replace image" : "Add image"}
+                    <input type="file" accept="image/*" className="sr-only" onChange={(e) => { replaceImage(p.key, Array.from(e.target.files)); e.target.value = ""; }} />
+                  </label>
+                </div>
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap gap-2">{moveButtons(p, i)}</div>
+                  <AltText label={`Read-to-Me / alt text for page ${i + 1}`} value={p.text} onChange={(t) => setText(p.key, t)} />
+                </div>
+              </li>
+            ),
+          )}
         </ol>
       </section>
 

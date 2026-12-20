@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -88,15 +88,27 @@ function Illustration({ src, alt, fit, broken, onBroken, priority, sizes }) {
   );
 }
 
+// Position of a view ({ page, side }) inside the list of reading steps.
+function stepIndex(steps, v) {
+  const exact = steps.findIndex((s) => s.page === v.page && s.side === v.side);
+  if (exact >= 0) return exact;
+  return Math.max(0, steps.findIndex((s) => s.page === v.page));
+}
+
 export default function Reader({ book }) {
+  const template = book.template ?? "split";
+  const isSplit = template === "split";
+  const isDouble = template === "double_image";
   const total = book.pages.length;
-  const last = total - 1;
   const reduceMotion = useReducedMotion();
 
-  const [view, setView] = useState({ page: 0, dir: 1 });
+  // `page` is the index into book.pages. `side` (0 = left, 1 = right) only matters for Open Spread on small screens,
+  // where each spread is read one image at a time.
+  const [view, setView] = useState({ page: 0, side: 0, dir: 1 });
+  const [isDesktop, setIsDesktop] = useState(false);
   const [fontIdx, setFontIdx] = useState(1);
   const [dark, setDark] = useState(false);
-  const [fit, setFit] = useState("cover");
+  const [fit, setFit] = useState(isSplit ? "cover" : "contain");
   const [speaking, setSpeaking] = useState(false);
   const [canSpeak, setCanSpeak] = useState(false);
   const [canFullscreen, setCanFullscreen] = useState(false);
@@ -112,17 +124,28 @@ export default function Reader({ book }) {
   const touchStart = useRef(null);
   const prefsLoaded = useRef(false);
 
-  const { page, dir } = view;
+  const { page, side, dir } = view;
   const current = book.pages[page];
   const theme = dark ? THEMES.dark : THEMES.light;
+
+  const steps = useMemo(() => {
+    if (isDouble && !isDesktop) {
+      return book.pages.flatMap((p, i) => (p.secondary ? [{ page: i, side: 0 }, { page: i, side: 1 }] : [{ page: i, side: 0 }]));
+    }
+    return book.pages.map((_, i) => ({ page: i, side: 0 }));
+  }, [book.pages, isDouble, isDesktop]);
+  const last = steps.length - 1;
+  const idx = stepIndex(steps, view);
+  const stepOfPage = (i) => Math.max(0, steps.findIndex((s) => s.page === i && s.side === 0));
 
   const goTo = useCallback(
     (target) =>
       setView((v) => {
-        const next = Math.min(last, Math.max(0, typeof target === "function" ? target(v.page) : target));
-        return next === v.page ? v : { page: next, dir: next > v.page ? 1 : -1 };
+        const cur = stepIndex(steps, v);
+        const n = Math.min(steps.length - 1, Math.max(0, typeof target === "function" ? target(cur) : target));
+        return n === cur ? v : { ...steps[n], dir: n > cur ? 1 : -1 };
       }),
-    [last],
+    [steps],
   );
 
   // Browser-only features and saved preferences are read after mount, so server and client HTML match.
@@ -134,7 +157,9 @@ export default function Reader({ book }) {
       if (saved) {
         if ([0, 1, 2].includes(saved.fontIdx)) setFontIdx(saved.fontIdx);
         if (typeof saved.dark === "boolean") setDark(saved.dark);
-        if (saved.fit === "cover" || saved.fit === "contain") setFit(saved.fit);
+        // Storybook Split and the picture-only templates remember their own fit/fill choice.
+        const savedFit = isSplit ? saved.fit : saved.fitBaked;
+        if (savedFit === "cover" || savedFit === "contain") setFit(savedFit);
       }
     } catch {
       // Storage unavailable or corrupt; defaults are fine.
@@ -158,17 +183,35 @@ export default function Reader({ book }) {
   useEffect(() => {
     if (!prefsLoaded.current) return;
     try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify({ fontIdx, dark, fit }));
+      let old = {};
+      try {
+        old = JSON.parse(window.localStorage.getItem(PREFS_KEY)) || {};
+      } catch {
+        // Corrupt value: start fresh.
+      }
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify({ ...old, fontIdx, dark, [isSplit ? "fit" : "fitBaked"]: fit }));
     } catch {
       // Ignore storage errors.
     }
-  }, [fontIdx, dark, fit]);
+  }, [fontIdx, dark, fit, isSplit]);
 
   useEffect(() => {
     const sync = () => setFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", sync);
     return () => document.removeEventListener("fullscreenchange", sync);
   }, []);
+
+  // Open Spread shows two pages at once from 1024px up; below that it steps through one image at a time.
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const sync = () => setIsDesktop(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => {
+    if (isDesktop) setView((v) => (v.side ? { ...v, side: 0 } : v));
+  }, [isDesktop]);
 
   // Keyboard: arrows turn pages, Escape closes the thumbnail drawer.
   useEffect(() => {
@@ -187,7 +230,7 @@ export default function Reader({ book }) {
     window.speechSynthesis?.cancel();
     setSpeaking(false);
     if (textPanelRef.current) textPanelRef.current.scrollTop = 0;
-  }, [page]);
+  }, [page, side]);
 
   useEffect(() => {
     const stop = () => window.speechSynthesis?.cancel();
@@ -287,7 +330,27 @@ export default function Reader({ book }) {
     center: { opacity: 1, x: 0 },
     exit: (d) => ({ opacity: 0, x: -d * shift }),
   };
-  const progress = last > 0 ? (page / last) * 100 : 100;
+  const progress = last > 0 ? (idx / last) * 100 : 100;
+  const hasText = Boolean(current.text?.trim());
+  const unitLabel = isDouble ? (isDesktop ? "Spread" : "Image") : "Page";
+  const renderImage = (src, alt, sizes, priority = false) => (
+    <Illustration
+      src={src}
+      alt={alt}
+      fit={fit}
+      priority={priority}
+      sizes={sizes}
+      broken={broken[src]}
+      onBroken={() => setBroken((b) => ({ ...b, [src]: true }))}
+    />
+  );
+  const pageAlt = current.text?.trim() || `${isDouble ? "Spread" : "Page"} ${page + 1} of ${book.title}`;
+  const thumb = (src, sizes, cls) =>
+    broken[src] ? (
+      <span className="flex h-full w-full items-center justify-center"><ImageOff size={18} aria-hidden="true" /></span>
+    ) : (
+      <Image src={src} alt="" fill sizes={sizes} className={cls} onError={() => setBroken((b) => ({ ...b, [src]: true }))} />
+    );
   const fontSize = FONT_SIZES[fontIdx];
   const nextFont = FONT_SIZES[(fontIdx + 1) % FONT_SIZES.length];
   const pill = `inline-flex h-10 items-center gap-1 rounded-full border px-3 text-sm font-bold transition-colors disabled:pointer-events-none disabled:opacity-35 sm:px-4 ${theme.btn}`;
@@ -321,17 +384,19 @@ export default function Reader({ book }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          {canSpeak && (
+          {canSpeak && hasText && (
             <IconButton theme={theme} label={speaking ? "Stop reading aloud" : "Read to me"} pressed={speaking} active={speaking} onClick={toggleSpeech} className={speaking ? "bg-[#06D6A0]!" : ""}>
               {speaking ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
             </IconButton>
           )}
-          <IconButton theme={theme} label={`Text size: ${fontSize.label}. Click for ${nextFont.label}`} onClick={() => setFontIdx((i) => (i + 1) % FONT_SIZES.length)}>
-            <span aria-hidden="true">
-              A<span className="text-xs">a</span>
-              <span className="ml-0.5 text-[10px] uppercase">{fontSize.id}</span>
-            </span>
-          </IconButton>
+          {isSplit && (
+            <IconButton theme={theme} label={`Text size: ${fontSize.label}. Click for ${nextFont.label}`} onClick={() => setFontIdx((i) => (i + 1) % FONT_SIZES.length)}>
+              <span aria-hidden="true">
+                A<span className="text-xs">a</span>
+                <span className="ml-0.5 text-[10px] uppercase">{fontSize.id}</span>
+              </span>
+            </IconButton>
+          )}
           <IconButton theme={theme} label={dark ? "Switch to day mode" : "Switch to bedtime mode"} pressed={dark} active={dark} onClick={() => setDark((d) => !d)}>
             {dark ? <Sun size={18} aria-hidden="true" /> : <Moon size={18} aria-hidden="true" />}
           </IconButton>
@@ -346,64 +411,111 @@ export default function Reader({ book }) {
         </div>
       </header>
 
-      {/* ---------- Open book: text left, full-bleed illustration right ---------- */}
-      <div onClick={toggleControls} className="grid h-full w-full grid-cols-1 grid-rows-2 overflow-hidden lg:grid-cols-2 lg:grid-rows-1">
-        <section
-          ref={textPanelRef}
-          className="relative order-2 flex min-h-0 flex-col overflow-y-auto px-8 pb-28 pt-8 sm:px-14 lg:order-1 lg:pb-32 lg:pt-24"
-        >
-          <div className="my-auto w-full">
-            <AnimatePresence mode="wait" custom={dir} initial={false}>
-              <motion.p
-                key={page}
-                custom={dir}
-                variants={textVariants}
-                initial="enter"
-                animate="center"
-                exit="exit"
-                transition={{ duration: reduceMotion ? 0 : 0.25, ease: "easeOut" }}
-                aria-live="polite"
-                className={`mx-auto max-w-xl whitespace-pre-line text-center leading-relaxed ${fontSize.cls}`}
-              >
-                {current.text}
-              </motion.p>
-            </AnimatePresence>
-          </div>
-          {/* soft shadow on the inner edge of the left page */}
-          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 hidden w-8 bg-gradient-to-r from-transparent to-black/10 lg:block" />
-        </section>
+      {isSplit ? (
+        <>
+          {/* ---------- Open book: text left, full-bleed illustration right ---------- */}
+          <div onClick={toggleControls} className="grid h-full w-full grid-cols-1 grid-rows-2 overflow-hidden lg:grid-cols-2 lg:grid-rows-1">
+            <section
+              ref={textPanelRef}
+              className="relative order-2 flex min-h-0 flex-col overflow-y-auto px-8 pb-28 pt-8 sm:px-14 lg:order-1 lg:pb-32 lg:pt-24"
+            >
+              <div className="my-auto w-full">
+                <AnimatePresence mode="wait" custom={dir} initial={false}>
+                  <motion.p
+                    key={page}
+                    custom={dir}
+                    variants={textVariants}
+                    initial="enter"
+                    animate="center"
+                    exit="exit"
+                    transition={{ duration: reduceMotion ? 0 : 0.25, ease: "easeOut" }}
+                    aria-live="polite"
+                    className={`mx-auto max-w-xl whitespace-pre-line text-center leading-relaxed ${fontSize.cls}`}
+                  >
+                    {current.text}
+                  </motion.p>
+                </AnimatePresence>
+              </div>
+              {/* soft shadow on the inner edge of the left page */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 hidden w-8 bg-gradient-to-r from-transparent to-black/10 lg:block" />
+            </section>
 
-        <div className={`relative order-1 h-full w-full overflow-hidden lg:order-2 lg:border-l lg:border-black/20 ${theme.well}`}>
+            <div className={`relative order-1 h-full w-full overflow-hidden lg:order-2 lg:border-l lg:border-black/20 ${theme.well}`}>
+              <AnimatePresence initial={false}>
+                <motion.div
+                  key={page}
+                  className="absolute inset-0"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.35 }}
+                >
+                  <Illustration
+                    src={current.illustration}
+                    alt={`Illustration for page ${page + 1} of ${book.title}`}
+                    fit={fit}
+                    priority
+                    sizes={sizes}
+                    broken={broken[current.illustration]}
+                    onBroken={() => setBroken((b) => ({ ...b, [current.illustration]: true }))}
+                  />
+                </motion.div>
+              </AnimatePresence>
+              {/* book-spine shadow down the centre seam (desktop) */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 hidden w-12 bg-gradient-to-r from-black/35 via-black/10 to-transparent lg:block" />
+            </div>
+          </div>
+        </>
+      ) : (
+        /* ---------- Picture-only templates: the words are part of the artwork ---------- */
+        <div onClick={toggleControls} className={`relative h-full w-full overflow-hidden ${theme.root}`}>
           <AnimatePresence initial={false}>
             <motion.div
-              key={page}
+              key={`${page}-${side}`}
               className="absolute inset-0"
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               transition={{ duration: reduceMotion ? 0 : 0.35 }}
             >
-              <Illustration
-                src={current.illustration}
-                alt={`Illustration for page ${page + 1} of ${book.title}`}
-                fit={fit}
-                priority
-                sizes={sizes}
-                broken={broken[current.illustration]}
-                onBroken={() => setBroken((b) => ({ ...b, [current.illustration]: true }))}
-              />
+              {isDouble ? (
+                <>
+                  {/* Desktop: two pages side by side. A lone left image is centred. */}
+                  <div className="relative hidden h-full w-full lg:block">
+                    <div className={`absolute inset-y-0 w-1/2 ${current.secondary ? "left-0" : "left-1/4"}`}>
+                      {renderImage(current.illustration, `${pageAlt} (left page)`, "50vw")}
+                    </div>
+                    {current.secondary && (
+                      <>
+                        <div className="absolute inset-y-0 right-0 w-1/2">
+                          {renderImage(current.secondary, `${pageAlt} (right page)`, "50vw")}
+                        </div>
+                        {/* book-spine shadow down the centre seam */}
+                        <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-24 -translate-x-1/2 bg-[linear-gradient(to_right,transparent,rgba(0,0,0,0.3)_50%,transparent)]" />
+                        <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-1/2 z-10 w-px bg-black/25" />
+                      </>
+                    )}
+                  </div>
+                  {/* Mobile: one image at a time, left then right. */}
+                  <div className="relative h-full w-full lg:hidden">
+                    {side === 1 && current.secondary
+                      ? renderImage(current.secondary, `${pageAlt} (right page)`, "100vw")
+                      : renderImage(current.illustration, `${pageAlt} (left page)`, "100vw")}
+                  </div>
+                </>
+              ) : (
+                renderImage(current.illustration, pageAlt, "100vw", true)
+              )}
             </motion.div>
           </AnimatePresence>
-          {/* book-spine shadow down the centre seam (desktop) */}
-          <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-0 z-10 hidden w-12 bg-gradient-to-r from-black/35 via-black/10 to-transparent lg:block" />
         </div>
-      </div>
+      )}
 
       {/* ---------- Edge buttons (desktop) ---------- */}
-      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page (left edge)" className={`${edge} left-3`}>
+      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p - 1)} disabled={idx === 0} aria-label="Previous page (left edge)" className={`${edge} left-3`}>
         <ChevronLeft aria-hidden="true" />
       </button>
-      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page (right edge)" className={`${edge} right-3`}>
+      <button type="button" data-no-swipe inert={!showControls} onClick={() => goTo((p) => p + 1)} disabled={idx === last} aria-label="Next page (right edge)" className={`${edge} right-3`}>
         <ChevronRight aria-hidden="true" />
       </button>
 
@@ -443,14 +555,49 @@ export default function Reader({ book }) {
               exit={{ y: reduceMotion ? 0 : "100%", opacity: reduceMotion ? 0 : 1 }}
               transition={{ duration: reduceMotion ? 0 : 0.25, ease: "easeOut" }}
             >
-              <ul className="grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8">
-                {book.pages.map((p, i) => (
+              <ul
+                className={
+                  isSplit
+                    ? "grid grid-cols-3 gap-3 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8"
+                    : isDouble
+                      ? "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5"
+                      : "grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6"
+                }
+              >
+                {book.pages.map((p, i) =>
+                  !isSplit ? (
+                    <li key={i}>
+                      <button
+                        type="button"
+                        autoFocus={i === page}
+                        onClick={() => {
+                          goTo(stepOfPage(i));
+                          setDrawerOpen(false);
+                        }}
+                        aria-label={`Go to ${isDouble ? "spread" : "page"} ${i + 1}`}
+                        aria-current={i === page ? "page" : undefined}
+                        className={`relative block w-full overflow-hidden rounded-lg ${theme.root} ${isDouble ? "aspect-[8/3]" : "aspect-video"} ${
+                          i === page ? "ring-4 ring-[#FF6B6B]" : "ring-1 ring-black/15 hover:ring-2 hover:ring-[#FFD166]"
+                        }`}
+                      >
+                        {isDouble ? (
+                          <span className="grid h-full w-full grid-cols-2">
+                            <span className="relative block">{thumb(p.illustration, "160px", "object-contain")}</span>
+                            <span className="relative block border-l border-black/20">{p.secondary && thumb(p.secondary, "160px", "object-contain")}</span>
+                          </span>
+                        ) : (
+                          thumb(p.illustration, "240px", "object-contain")
+                        )}
+                        <span className="absolute bottom-1 left-1 rounded-full bg-[#3D2C2E]/80 px-2 py-0.5 text-xs font-bold text-white">{i + 1}</span>
+                      </button>
+                    </li>
+                  ) : (
                   <li key={i}>
                     <button
                       type="button"
                       autoFocus={i === page}
                       onClick={() => {
-                        goTo(i);
+                        goTo(stepOfPage(i));
                         setDrawerOpen(false);
                       }}
                       aria-label={`Go to page ${i + 1}`}
@@ -467,29 +614,30 @@ export default function Reader({ book }) {
                       <span className="absolute bottom-1 left-1 rounded-full bg-[#3D2C2E]/80 px-2 py-0.5 text-xs font-bold text-white">{i + 1}</span>
                     </button>
                   </li>
-                ))}
+                  ),
+                )}
               </ul>
             </motion.div>
           )}
         </AnimatePresence>
 
         <nav aria-label="Page navigation" className={`flex items-center gap-2 border-t px-2 py-2 backdrop-blur-md sm:gap-4 sm:px-4 ${theme.bar}`}>
-          <button type="button" className={pill} onClick={() => goTo((p) => p - 1)} disabled={page === 0} aria-label="Previous page">
+          <button type="button" className={pill} onClick={() => goTo((p) => p - 1)} disabled={idx === 0} aria-label="Previous page">
             <ChevronLeft size={18} aria-hidden="true" />
             <span className="hidden sm:inline">Previous</span>
           </button>
 
           <div className="min-w-0 flex-1">
-            <p className={`mb-1 text-center text-xs font-bold ${theme.muted}`}>Page {page + 1} of {total}</p>
+            <p className={`mb-1 text-center text-xs font-bold ${theme.muted}`}>{unitLabel} {idx + 1} of {steps.length}</p>
             <div
               ref={trackRef}
               role="slider"
               tabIndex={0}
               aria-label="Reading progress"
               aria-valuemin={1}
-              aria-valuemax={total}
-              aria-valuenow={page + 1}
-              aria-valuetext={`Page ${page + 1} of ${total}`}
+              aria-valuemax={steps.length}
+              aria-valuenow={idx + 1}
+              aria-valuetext={`${unitLabel} ${idx + 1} of ${steps.length}`}
               onPointerDown={onScrubDown}
               onPointerMove={onScrubMove}
               onPointerUp={onScrubUp}
@@ -508,7 +656,7 @@ export default function Reader({ book }) {
             </div>
           </div>
 
-          <button type="button" className={pill} onClick={() => goTo((p) => p + 1)} disabled={page === last} aria-label="Next page">
+          <button type="button" className={pill} onClick={() => goTo((p) => p + 1)} disabled={idx === last} aria-label="Next page">
             <span className="hidden sm:inline">Next</span>
             <ChevronRight size={18} aria-hidden="true" />
           </button>
