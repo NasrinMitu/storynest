@@ -14,11 +14,11 @@ export default function HeroSection() {
           an adventure waiting to unfold!
         </p>
         <div className="flex flex-wrap gap-3">
-          <Link href="/sign-up" className="rounded-full bg-primary-accent px-7 py-3 font-semibold text-white hover:bg-primary-accent-hover">
-            Sign Up
+          <Link href="/books" className="rounded-full bg-primary-accent px-7 py-3 font-semibold text-white transition-colors hover:bg-primary-accent-hover">
+            Explore Books
           </Link>
-          <Link href="/sign-in" className="rounded-full border-2 border-primary-accent px-7 py-2.5 font-semibold text-primary-accent hover:bg-primary-accent hover:text-white">
-            Sign In
+          <Link href="#age-levels" className="rounded-full border-2 border-primary-accent px-7 py-2.5 font-semibold text-primary-accent transition-colors hover:bg-primary-accent hover:text-white">
+            Browse by Age
           </Link>
         </div>
       </motion.div>

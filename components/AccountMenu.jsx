@@ -3,7 +3,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { User } from "lucide-react";
+import { Lock, User } from "lucide-react";
+import { useLanguage } from "@/context/LanguageContext";
+import { label } from "@/lib/monetization-labels";
 import { createClient } from "@/lib/supabase/client";
 
 const menuItem =
@@ -12,6 +14,7 @@ const menuItem =
 // Shared by the public Header and the admin nav so both always show the same account menu.
 export default function AccountMenu({ signedIn = false, isAdmin = false, onSignedOut }) {
   const router = useRouter();
+  const { lang } = useLanguage();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [shift, setShift] = useState(0);
@@ -128,26 +131,30 @@ export default function AccountMenu({ signedIn = false, isAdmin = false, onSigne
           style={shift ? { transform: `translateX(${shift}px)` } : undefined}
           className="absolute right-0 z-50 mt-2 w-52 max-w-[calc(100vw-1rem)] overflow-hidden rounded-2xl border border-[#3D2C2E]/10 bg-white py-2 shadow-lg"
         >
+          <Link href="/library" role="menuitem" onClick={close} className={`${menuItem} flex items-center justify-between gap-2`}>
+            {label(lang, "myLibrary")}
+            {!signedIn && <Lock size={14} className="shrink-0 text-[#3D2C2E]/50" aria-label="Sign in required" />}
+          </Link>
           <Link href="/favorites" role="menuitem" onClick={close} className={menuItem}>
-            Favorites
+            {label(lang, "favorites")}
           </Link>
           {signedIn && isAdmin && (
             <Link href="/admin" role="menuitem" onClick={close} className={menuItem}>
-              Admin Dashboard
+              {label(lang, "adminDashboard")}
             </Link>
           )}
           <div role="separator" className="my-1.5 border-t border-[#3D2C2E]/10" />
           {signedIn ? (
             <button type="button" role="menuitem" onClick={signOut} className={`${menuItem} text-[#D64545] hover:bg-red-50/70 focus:bg-red-50/70`}>
-              Sign Out
+              {label(lang, "signOut")}
             </button>
           ) : (
             <>
               <Link href="/sign-in" role="menuitem" onClick={close} className={menuItem}>
-                Sign In
+                {label(lang, "signIn")}
               </Link>
               <Link href="/sign-up" role="menuitem" onClick={close} className={menuItem}>
-                Sign Up
+                {label(lang, "signUp")}
               </Link>
             </>
           )}

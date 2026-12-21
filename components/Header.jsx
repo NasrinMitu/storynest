@@ -6,11 +6,14 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown, Menu, Search, X } from "lucide-react";
 import AccountMenu from "@/components/AccountMenu";
+import { useLanguage } from "@/context/LanguageContext";
+import { label } from "@/lib/monetization-labels";
 
 const links = [
-  { href: "/", label: "Home" },
-  { href: "/books", label: "Books" },
-  { href: "/about", label: "About" },
+  { href: "/", key: "home" },
+  { href: "/books", key: "books" },
+  { href: "/bundles", key: "bundles" },
+  { href: "/about", key: "about" },
 ];
 
 export default function Header({ signedIn = false, isAdmin = false }) {
@@ -19,7 +22,7 @@ export default function Header({ signedIn = false, isAdmin = false }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [language, setLanguage] = useState("en");
+  const { lang, setLang } = useLanguage();
   const searchRef = useRef(null);
   const searchToggleRef = useRef(null);
   const restoreFocus = useRef(false);
@@ -62,7 +65,7 @@ export default function Header({ signedIn = false, isAdmin = false }) {
     setMenuOpen(false);
   };
 
-  const navLinks = isAdmin ? [...links, { href: "/admin", label: "Admin" }] : links;
+  const navLinks = isAdmin ? [...links, { href: "/admin", key: "admin" }] : links;
 
   const isActive = (href) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 
@@ -77,8 +80,8 @@ export default function Header({ signedIn = false, isAdmin = false }) {
           <div className="relative inline-flex items-center">
             <select
               aria-label="Language"
-              value={language}
-              onChange={(e) => setLanguage(e.target.value)}
+              value={lang}
+              onChange={(e) => setLang(e.target.value)}
               className="h-9 cursor-pointer appearance-none rounded-full border border-[#3D2C2E]/15 bg-white py-1.5 pl-4 pr-9 text-sm font-medium text-[#3D2C2E] hover:border-[#3D2C2E]/30 focus:outline-none focus:ring-2 focus:ring-[#FFD166]/40"
             >
               <option value="en">English</option>
@@ -145,7 +148,7 @@ export default function Header({ signedIn = false, isAdmin = false }) {
           {navLinks.map((l) => (
             <li key={l.href}>
               <Link href={l.href} className={isActive(l.href) ? "text-primary-accent" : "hover:text-primary-accent"}>
-                {l.label}
+                {label(lang, l.key)}
               </Link>
             </li>
           ))}
@@ -162,7 +165,7 @@ export default function Header({ signedIn = false, isAdmin = false }) {
                 onClick={() => setMenuOpen(false)}
                 className={`block rounded-lg px-3 py-2 ${isActive(l.href) ? "bg-secondary-accent/30 text-primary-accent" : ""}`}
               >
-                {l.label}
+                {label(lang, l.key)}
               </Link>
             </li>
           ))}

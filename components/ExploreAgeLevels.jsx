@@ -11,7 +11,7 @@ const levels = [
 
 export default function ExploreAgeLevels() {
   return (
-    <section className="px-4 py-10 md:px-12 lg:px-24">
+    <section id="age-levels" className="scroll-mt-20 px-4 py-10 md:px-12 lg:px-24">
       <h2 className="mb-8 text-center text-2xl font-bold md:text-3xl">Children’s eBooks by Age Level (1–14 Years)</h2>
       <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-5">
         {levels.map(({ name, ages, text, Icon, style, tilt }, i) => (

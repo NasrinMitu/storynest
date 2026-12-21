@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 500" role="img" aria-label="Watercolor meadow with a fox, a bear and a bunny">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#FFE9C7"/><stop offset="1" stop-color="#FFF8F0"/></linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="1.2"/></filter>
+  </defs>
+  <rect width="400" height="500" fill="url(#sky)"/>
+  <circle cx="310" cy="95" r="44" fill="#FFD166" opacity=".85" filter="url(#soft)"/>
+  <path d="M0 330 Q110 270 220 320 T400 300 V500 H0Z" fill="#9FE3C8" opacity=".9"/>
+  <path d="M0 390 Q140 335 260 385 T400 370 V500 H0Z" fill="#06D6A0" opacity=".55"/>
+  <g filter="url(#soft)" opacity=".95">
+    <ellipse cx="110" cy="360" rx="42" ry="34" fill="#F4A259"/><circle cx="110" cy="318" r="26" fill="#F4A259"/>
+    <path d="M90 300 L96 272 L110 296Z M130 300 L124 272 L110 296Z" fill="#F4A259"/><circle cx="102" cy="318" r="3" fill="#3D2C2E"/><circle cx="118" cy="318" r="3" fill="#3D2C2E"/>
+    <ellipse cx="215" cy="385" rx="52" ry="42" fill="#B08968"/><circle cx="215" cy="335" r="32" fill="#B08968"/>
+    <circle cx="192" cy="311" r="11" fill="#B08968"/><circle cx="238" cy="311" r="11" fill="#B08968"/>
+    <circle cx="205" cy="333" r="3.5" fill="#3D2C2E"/><circle cx="225" cy="333" r="3.5" fill="#3D2C2E"/><ellipse cx="215" cy="346" rx="7" ry="5" fill="#3D2C2E"/>
+    <ellipse cx="314" cy="395" rx="30" ry="26" fill="#F7E1E1"/><circle cx="314" cy="362" r="19" fill="#F7E1E1"/>
+    <ellipse cx="305" cy="326" rx="6" ry="20" fill="#F7E1E1"/><ellipse cx="323" cy="326" rx="6" ry="20" fill="#F7E1E1"/>
+    <circle cx="308" cy="361" r="2.6" fill="#3D2C2E"/><circle cx="320" cy="361" r="2.6" fill="#3D2C2E"/>
+  </g>
+</svg>
