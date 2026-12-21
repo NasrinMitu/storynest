@@ -9,7 +9,7 @@ const menu = [
   ["/", "Home"],
   ["/books", "Books"],
   ["/about", "About"],
-  ["/donate", "Donate"],
+  //["/donate", "Donate"],
 ];
 
 const socials = [

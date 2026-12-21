@@ -10,12 +10,21 @@
   --color-muted-gray: #9CA3AF;
 }
 
-body {
-  background: var(--color-primary-bg);
-  color: var(--color-text-dark);
-  font-family: ui-rounded, "Nunito", "Segoe UI", system-ui, sans-serif;
+/* Kept in the base layer so Tailwind classes such as focus:outline-none can override them. */
+@layer base {
+  body {
+    background: var(--color-primary-bg);
+    color: var(--color-text-dark);
+    font-family: ui-rounded, "Nunito", "Segoe UI", system-ui, sans-serif;
+  }
+
+  button:not(:disabled),
+  select {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--color-primary-accent);
+    outline-offset: 2px;
+  }
 }
-
-button:not(:disabled), select { cursor: pointer; }
-
-:focus-visible { outline: 3px solid var(--color-primary-accent); outline-offset: 2px; }

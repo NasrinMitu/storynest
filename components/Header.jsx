@@ -1,18 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { Menu, Search, X } from "lucide-react";
-import { createClient } from "@/lib/supabase/client";
+import { ChevronDown, Menu, Search, X } from "lucide-react";
+import AccountMenu from "@/components/AccountMenu";
 
 const links = [
   { href: "/", label: "Home" },
   { href: "/books", label: "Books" },
-  { href: "/favorites", label: "Favorites" },
   { href: "/about", label: "About" },
-  { href: "/donate", label: "Donate" },
 ];
 
 export default function Header({ signedIn = false, isAdmin = false }) {
@@ -22,19 +20,46 @@ export default function Header({ signedIn = false, isAdmin = false }) {
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [language, setLanguage] = useState("en");
+  const searchRef = useRef(null);
+  const searchToggleRef = useRef(null);
+  const restoreFocus = useRef(false);
+
+  // Close the search box on Escape or when clicking elsewhere.
+  useEffect(() => {
+    if (!searchOpen) {
+      if (restoreFocus.current) {
+        restoreFocus.current = false;
+        searchToggleRef.current?.focus();
+      }
+      return;
+    }
+    const onPointerDown = (e) => {
+      if (!searchRef.current?.contains(e.target)) setSearchOpen(false);
+    };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        restoreFocus.current = true;
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [searchOpen]);
+
+  const closeSearch = () => {
+    setQuery("");
+    setSearchOpen(false);
+  };
 
   const submitSearch = (e) => {
     e.preventDefault();
     const q = query.trim();
     router.push(q ? `/books?q=${encodeURIComponent(q)}` : "/books");
     setMenuOpen(false);
-  };
-
-  const signOut = async () => {
-    await createClient().auth.signOut();
-    setMenuOpen(false);
-    router.push("/");
-    router.refresh();
   };
 
   const navLinks = isAdmin ? [...links, { href: "/admin", label: "Admin" }] : links;
@@ -49,53 +74,60 @@ export default function Header({ signedIn = false, isAdmin = false }) {
         </Link>
 
         <div className="flex flex-wrap items-center gap-2 md:gap-3">
-          <select
-            aria-label="Language"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-            className="rounded-full border border-muted-gray/50 bg-white px-2 py-1.5 text-sm"
-          >
-            <option value="en">English</option>
-            <option value="bn">বাংলা</option>
-          </select>
-
-          <form onSubmit={submitSearch} role="search" className="flex items-center rounded-full border border-muted-gray/50 bg-white">
-            <button
-              type="button"
-              aria-label={searchOpen ? "Close search" : "Open search"}
-              aria-expanded={searchOpen}
-              onClick={() => setSearchOpen((v) => !v)}
-              className="p-2"
+          <div className="relative inline-flex items-center">
+            <select
+              aria-label="Language"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className="h-9 cursor-pointer appearance-none rounded-full border border-[#3D2C2E]/15 bg-white py-1.5 pl-4 pr-9 text-sm font-medium text-[#3D2C2E] hover:border-[#3D2C2E]/30 focus:outline-none focus:ring-2 focus:ring-[#FFD166]/40"
             >
-              {searchOpen ? <X size={18} /> : <Search size={18} />}
-            </button>
-            {searchOpen && (
-              <input
-                autoFocus
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search books..."
-                aria-label="Search books"
-                className="w-36 rounded-r-full bg-transparent py-1.5 pr-3 text-sm outline-none md:w-56"
-              />
-            )}
-          </form>
+              <option value="en">English</option>
+              <option value="bn">বাংলা</option>
+            </select>
+            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 h-4 w-4 text-[#3D2C2E]/70" />
+          </div>
 
-          {signedIn ? (
-            <button type="button" onClick={signOut} className="rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover">
-              Sign Out
-            </button>
-          ) : (
-            <>
-              <Link href="/sign-up" className="rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover">
-                Sign Up
-              </Link>
-              <Link href="/sign-in" className="rounded-full px-3 py-1.5 text-sm font-semibold hover:text-primary-accent">
-                Sign In
-              </Link>
-            </>
-          )}
+          <div ref={searchRef}>
+            {searchOpen ? (
+              <form
+                onSubmit={submitSearch}
+                role="search"
+                className="flex h-9 items-center rounded-full border border-[#3D2C2E]/15 bg-white px-3 transition-all focus-within:border-[#FFD166] focus-within:ring-2 focus-within:ring-[#FFD166]/35"
+              >
+                <button type="submit" aria-label="Search" className="shrink-0 text-[#3D2C2E]/70 hover:text-[#3D2C2E]">
+                  <Search size={18} aria-hidden="true" />
+                </button>
+                <input
+                  autoFocus
+                  type="text"
+                  inputMode="search"
+                  enterKeyHint="search"
+                  autoComplete="off"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search books..."
+                  aria-label="Search books"
+                  className="w-44 border-0 bg-transparent px-2 text-sm text-[#3D2C2E] outline-none placeholder:text-[#9CA3AF] focus:outline-none focus:ring-0 sm:w-52"
+                />
+                <button type="button" onClick={closeSearch} aria-label="Close search" className="shrink-0 p-1 text-[#3D2C2E]/50 hover:text-[#3D2C2E]">
+                  <X size={16} aria-hidden="true" />
+                </button>
+              </form>
+            ) : (
+              <button
+                ref={searchToggleRef}
+                type="button"
+                aria-label="Open search"
+                aria-expanded="false"
+                onClick={() => setSearchOpen(true)}
+                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#3D2C2E]/15 bg-white text-[#3D2C2E]/80 transition-colors hover:border-[#3D2C2E]/30 hover:text-[#3D2C2E]"
+              >
+                <Search size={18} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <AccountMenu signedIn={signedIn} isAdmin={isAdmin} onSignedOut={() => setMenuOpen(false)} />
         </div>
       </div>
 
