@@ -1,16 +1,14 @@
-import BundleGrid from "@/components/monetization/BundleGrid";
-import PlaceholderPage from "@/components/monetization/PlaceholderPage";
+import BundlesDirectory from "@/components/monetization/BundlesDirectory";
 import { SHOW_MOCK_CATALOG, mockBundles } from "@/lib/mock-store";
 
-// Placeholder until the full bundles page is built. Kept out of search results meanwhile.
-export const metadata = { title: "Bundles", robots: { index: false, follow: true } };
+export const metadata = {
+  title: "Story Bundles",
+  description: "Try 2 stories free, unlock the rest together and save with StoryNest story bundles.",
+  alternates: { canonical: "/bundles" },
+  // Nothing to index while the mock catalog is hidden.
+  ...(!SHOW_MOCK_CATALOG && { robots: { index: false, follow: true } }),
+};
 
 export default function BundlesPage() {
-  const bundles = SHOW_MOCK_CATALOG ? mockBundles : [];
-  return (
-    <PlaceholderPage titleKey="bundles">
-      <p>Story bundles let you unlock a whole collection at a lower price. More are on the way.</p>
-      {bundles.length > 0 && <BundleGrid bundles={bundles} />}
-    </PlaceholderPage>
-  );
+  return <BundlesDirectory bundles={SHOW_MOCK_CATALOG ? mockBundles : []} />;
 }

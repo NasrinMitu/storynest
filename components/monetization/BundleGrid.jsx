@@ -16,7 +16,7 @@ export default function BundleGrid({ bundles }) {
     <ul className={`mx-auto grid justify-items-center gap-6 ${layout}`}>
       {bundles.map((bundle) => (
         <li key={bundle.id} className="flex w-full justify-center">
-          <BundleCard bundle={bundle} lang={lang} unlocked={isBundleUnlocked(bundle.id)} onUnlock={() => unlockBundle(bundle.id)} />
+          <BundleCard bundle={bundle} lang={lang} unlocked={isBundleUnlocked(bundle.id)} onUnlock={() => unlockBundle(bundle.id)} href={`/bundles/${bundle.slug}`} />
         </li>
       ))}
     </ul>

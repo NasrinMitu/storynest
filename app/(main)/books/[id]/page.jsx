@@ -1,6 +1,7 @@
 import Image from "next/image";
 import { notFound } from "next/navigation";
 import BookActions from "@/components/BookActions";
+import BookPriceBadge from "@/components/monetization/BookPriceBadge";
 import { Star } from "lucide-react";
 import { getBookWithPages } from "@/lib/books";
 import { AGE_LEVELS } from "@/lib/constants";
@@ -18,11 +19,14 @@ export default async function BookDetailsPage({ params }) {
   return (
     <div className="mx-auto grid max-w-5xl gap-10 px-4 py-12 md:grid-cols-2">
       <div className="relative mx-auto aspect-[3/4] w-full max-w-sm overflow-hidden rounded-2xl bg-secondary-accent/20 shadow-lg">
-        <Image src={book.image} alt={`Cover of ${book.title}`} fill priority sizes="(min-width: 768px) 384px, 100vw" className="object-cover" />
+        <Image src={book.image} alt={`Cover of ${book.title}`} fill priority unoptimized={book.image.endsWith(".svg")} sizes="(min-width: 768px) 384px, 100vw" className="object-cover" />
       </div>
       <div className="space-y-5">
         <div>
-          <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">{book.category}</p>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">{book.category}</p>
+            <BookPriceBadge book={book} />
+          </div>
           <h1 className="text-3xl font-extrabold md:text-4xl">{book.title}</h1>
           <p className="mt-1 text-text-dark/70">by {book.author}</p>
           <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-semibold">
@@ -32,7 +36,12 @@ export default async function BookDetailsPage({ params }) {
             )}
           </p>
         </div>
-        <BookActions key={book.id} id={book.id} title={book.title} />
+        <BookActions
+          key={book.id}
+          id={book.id}
+          title={book.title}
+          monetization={{ isFree: book.isFree, priceUsd: book.priceUsd, priceBdt: book.priceBdt, previewPages: book.previewPages }}
+        />
         <p className="text-lg leading-relaxed">{book.description}</p>
       </div>
     </div>
