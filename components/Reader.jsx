@@ -11,15 +11,21 @@ import {
   Home,
   ImageOff,
   LayoutGrid,
+  Lock,
   Maximize,
   Minimize,
   Moon,
   Proportions,
   RectangleHorizontal,
+  Sparkles,
   Sun,
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { useLanguage } from "@/context/LanguageContext";
+import { useMonetization } from "@/context/MonetizationContext";
+import { formatPrice, getBookMonetization, getBundleForBook, getBundleStats } from "@/lib/mock-store";
+import { fmt, label as t } from "@/lib/monetization-labels";
 
 const PREFS_KEY = "storynest-reader-prefs";
 const HINT_KEY = "storynest-reader-hint-seen";
@@ -38,6 +44,8 @@ const THEMES = {
     track: "bg-[#3D2C2E]/15",
     well: "bg-[#3D2C2E]/10",
     muted: "text-[#3D2C2E]/70",
+    lockedTrack: "bg-[repeating-linear-gradient(45deg,rgba(61,44,46,0.35)_0_4px,transparent_4px_8px)]",
+    lockedTile: "bg-[#3D2C2E]/10 text-[#3D2C2E]/70",
   },
   dark: {
     root: "bg-[#1E1B18] text-[#F5EDE2]",
@@ -46,10 +54,12 @@ const THEMES = {
     track: "bg-[#F5EDE2]/20",
     well: "bg-black/40",
     muted: "text-[#F5EDE2]/70",
+    lockedTrack: "bg-[repeating-linear-gradient(45deg,rgba(245,237,226,0.4)_0_4px,transparent_4px_8px)]",
+    lockedTile: "bg-[#F5EDE2]/10 text-[#F5EDE2]/70",
   },
 };
 
-function IconButton({ label, onClick, pressed, active, theme, children, className = "" }) {
+function IconButton({ label, onClick, pressed, active, disabled, theme, children, className = "" }) {
   return (
     <button
       type="button"
@@ -57,7 +67,8 @@ function IconButton({ label, onClick, pressed, active, theme, children, classNam
       aria-label={label}
       title={label}
       aria-pressed={pressed}
-      className={`inline-flex h-9 min-w-9 shrink-0 items-center justify-center rounded-full border px-2 text-sm font-bold transition-colors ${
+      disabled={disabled}
+      className={`inline-flex h-9 min-w-9 shrink-0 disabled:pointer-events-none disabled:opacity-35 items-center justify-center rounded-full border px-2 text-sm font-bold transition-colors ${
         active ? "border-transparent bg-[#FFD166] text-[#3D2C2E]" : theme.btn
       } ${className}`}
     >
@@ -88,6 +99,62 @@ function Illustration({ src, alt, fit, broken, onBroken, priority, sizes }) {
   );
 }
 
+// Shown in place of the first locked page. Every button stops the click so it doesn't toggle the reader bars.
+function PaywallSlide({ dark, lang, priceText, bundle, savings, signedIn, onUnlock, onToggle }) {
+  const stopClick = (e) => e.stopPropagation();
+  return (
+    <div
+      onClick={onToggle}
+      className={`flex h-full w-full overflow-y-auto px-6 pb-32 pt-24 ${dark ? "bg-[#1E1B18] text-[#F5EDE2]" : "bg-[#FFF8F0] text-[#3D2C2E]"}`}
+    >
+      <div
+        className={`m-auto flex w-full max-w-md flex-col items-center gap-5 rounded-3xl border p-8 text-center ${
+          dark ? "border-[#F5EDE2]/15 bg-[#F5EDE2]/5 shadow-[0_0_60px_rgba(255,209,102,0.12)]" : "border-[#3D2C2E]/10 bg-white shadow-lg"
+        }`}
+      >
+        <div className="relative flex h-20 w-20 items-center justify-center rounded-full bg-[#FFD166]/40 text-[#FFD166]">
+          <Sparkles size={38} aria-hidden="true" className={dark ? "text-[#FFD166]" : "text-[#E0A800]"} />
+          <span className="absolute -bottom-1 -right-1 flex h-8 w-8 items-center justify-center rounded-full bg-[#FF6B6B] text-white shadow">
+            <Lock size={16} aria-hidden="true" />
+          </span>
+        </div>
+        <h2 className="text-2xl font-extrabold leading-snug sm:text-3xl">{t(lang, "finishAdventure")}</h2>
+        <p className={`text-lg leading-relaxed ${dark ? "text-[#F5EDE2]/75" : "text-[#3D2C2E]/75"}`}>{t(lang, "askGrownUp")}</p>
+
+        <div className="flex w-full flex-col gap-3 pt-1">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onUnlock();
+            }}
+            className="w-full rounded-full bg-[#FF6B6B] px-6 py-3 text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252]"
+          >
+            {t(lang, "unlockThisBook")} · {priceText}
+          </button>
+          {bundle && (
+            <Link
+              href={`/bundles/${bundle.slug}`}
+              onClick={stopClick}
+              className={`w-full rounded-full border-2 border-[#FFD166] px-6 py-2.5 text-base font-bold leading-snug transition-colors ${
+                dark ? "bg-[#FFD166]/10 text-[#F5EDE2] hover:bg-[#FFD166]/20" : "bg-[#FFD166]/20 text-[#3D2C2E] hover:bg-[#FFD166]/40"
+              }`}
+            >
+              {t(lang, "getFullBundle")}
+              {savings > 0 && <span className="block text-sm font-semibold opacity-80">{fmt(lang, "saveAmount", { pct: savings })}</span>}
+            </Link>
+          )}
+          {!signedIn && (
+            <Link href="/sign-in" onClick={stopClick} className={`text-sm font-semibold underline underline-offset-4 ${dark ? "text-[#F5EDE2]/70" : "text-[#3D2C2E]/60"}`}>
+              {t(lang, "signInRestore")}
+            </Link>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // Position of a view ({ page, side }) inside the list of reading steps.
 function stepIndex(steps, v) {
   const exact = steps.findIndex((s) => s.page === v.page && s.side === v.side);
@@ -95,12 +162,20 @@ function stepIndex(steps, v) {
   return Math.max(0, steps.findIndex((s) => s.page === v.page));
 }
 
-export default function Reader({ book }) {
+export default function Reader({ book, signedIn = false }) {
   const template = book.template ?? "split";
   const isSplit = template === "split";
   const isDouble = template === "double_image";
   const total = book.pages.length;
   const reduceMotion = useReducedMotion();
+  const { lang } = useLanguage();
+  const { isBookUnlocked, unlockBook } = useMonetization();
+
+  // Paid books that aren't unlocked can be read up to `previewPages`; the next slide is the paywall.
+  const money = getBookMonetization(book);
+  const previewPages = Math.max(1, Math.min(money.previewPages, total));
+  const locked = !isBookUnlocked(book) && total > previewPages;
+  const bundle = getBundleForBook(book.id);
 
   // `page` is the index into book.pages. `side` (0 = left, 1 = right) only matters for Open Spread on small screens,
   // where each spread is read one image at a time.
@@ -124,8 +199,7 @@ export default function Reader({ book }) {
   const touchStart = useRef(null);
   const prefsLoaded = useRef(false);
 
-  const { page, side, dir } = view;
-  const current = book.pages[page];
+  const { dir } = view;
   const theme = dark ? THEMES.dark : THEMES.light;
 
   const steps = useMemo(() => {
@@ -134,18 +208,25 @@ export default function Reader({ book }) {
     }
     return book.pages.map((_, i) => ({ page: i, side: 0 }));
   }, [book.pages, isDouble, isDesktop]);
-  const last = steps.length - 1;
-  const idx = stepIndex(steps, view);
+  const fullLast = steps.length - 1;
+  // While locked, the first locked step is the paywall slide and the furthest the reader can go.
+  const lockIdx = locked ? steps.findIndex((s) => s.page >= previewPages) : -1;
+  const last = lockIdx >= 0 ? lockIdx : fullLast;
+  const idx = Math.min(stepIndex(steps, view), last);
+  const { page, side } = steps[idx] ?? { page: 0, side: 0 };
+  const onPaywall = lockIdx >= 0 && idx === lockIdx;
+  // Never read the locked page's text or artwork while the paywall is showing.
+  const current = onPaywall ? { text: "", illustration: "", secondary: null } : book.pages[page];
   const stepOfPage = (i) => Math.max(0, steps.findIndex((s) => s.page === i && s.side === 0));
 
   const goTo = useCallback(
     (target) =>
       setView((v) => {
-        const cur = stepIndex(steps, v);
-        const n = Math.min(steps.length - 1, Math.max(0, typeof target === "function" ? target(cur) : target));
+        const cur = Math.min(stepIndex(steps, v), last);
+        const n = Math.min(last, Math.max(0, typeof target === "function" ? target(cur) : target));
         return n === cur ? v : { ...steps[n], dir: n > cur ? 1 : -1 };
       }),
-    [steps],
+    [steps, last],
   );
 
   // Browser-only features and saved preferences are read after mount, so server and client HTML match.
@@ -233,6 +314,12 @@ export default function Reader({ book }) {
   }, [page, side]);
 
   useEffect(() => {
+    if (!onPaywall) return;
+    window.speechSynthesis?.cancel();
+    setSpeaking(false);
+  }, [onPaywall]);
+
+  useEffect(() => {
     const stop = () => window.speechSynthesis?.cancel();
     window.addEventListener("pagehide", stop);
     return () => {
@@ -242,6 +329,7 @@ export default function Reader({ book }) {
   }, []);
 
   const toggleSpeech = () => {
+    if (onPaywall) return;
     const synth = window.speechSynthesis;
     if (speaking) {
       synth.cancel();
@@ -275,7 +363,7 @@ export default function Reader({ book }) {
   const pageFromX = (x) => {
     const r = trackRef.current.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (x - r.left) / (r.width || 1)));
-    return Math.round(ratio * last);
+    return Math.round(ratio * fullLast);
   };
   const onScrubDown = (e) => {
     e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -330,9 +418,15 @@ export default function Reader({ book }) {
     center: { opacity: 1, x: 0 },
     exit: (d) => ({ opacity: 0, x: -d * shift }),
   };
-  const progress = last > 0 ? (idx / last) * 100 : 100;
+  const progress = fullLast > 0 ? (idx / fullLast) * 100 : 100;
+  const lockedFrom = lockIdx >= 0 && fullLast > 0 ? (lockIdx / fullLast) * 100 : 100;
   const hasText = Boolean(current.text?.trim());
   const unitLabel = isDouble ? (isDesktop ? "Spread" : "Image") : "Page";
+  const progressText = onPaywall
+    ? t(lang, "previewComplete")
+    : locked
+      ? fmt(lang, "previewProgress", { n: idx + 1, total: steps.length })
+      : `${unitLabel} ${idx + 1} of ${steps.length}`;
   const renderImage = (src, alt, sizes, priority = false) => (
     <Illustration
       src={src}
@@ -384,8 +478,8 @@ export default function Reader({ book }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          {canSpeak && hasText && (
-            <IconButton theme={theme} label={speaking ? "Stop reading aloud" : "Read to me"} pressed={speaking} active={speaking} onClick={toggleSpeech} className={speaking ? "bg-[#06D6A0]!" : ""}>
+          {canSpeak && (hasText || (onPaywall && isSplit)) && (
+            <IconButton theme={theme} label={speaking ? "Stop reading aloud" : "Read to me"} pressed={speaking} active={speaking} disabled={onPaywall} onClick={toggleSpeech} className={speaking ? "bg-[#06D6A0]!" : ""}>
               {speaking ? <VolumeX size={18} aria-hidden="true" /> : <Volume2 size={18} aria-hidden="true" />}
             </IconButton>
           )}
@@ -411,7 +505,18 @@ export default function Reader({ book }) {
         </div>
       </header>
 
-      {isSplit ? (
+      {onPaywall ? (
+        <PaywallSlide
+          dark={dark}
+          lang={lang}
+          priceText={formatPrice(money.priceUsd, money.priceBdt, lang)}
+          bundle={bundle}
+          savings={bundle ? getBundleStats(bundle).savingsPercent : 0}
+          signedIn={signedIn}
+          onUnlock={() => unlockBook(book.id)}
+          onToggle={toggleControls}
+        />
+      ) : isSplit ? (
         <>
           {/* ---------- Open book: text left, full-bleed illustration right ---------- */}
           <div onClick={toggleControls} className="grid h-full w-full grid-cols-1 grid-rows-2 overflow-hidden lg:grid-cols-2 lg:grid-rows-1">
@@ -565,7 +670,26 @@ export default function Reader({ book }) {
                 }
               >
                 {book.pages.map((p, i) =>
-                  !isSplit ? (
+                  locked && i >= previewPages ? (
+                    // Locked pages never load their artwork here; the tile only shows how many pages remain.
+                    <li key={i}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          goTo(last);
+                          setDrawerOpen(false);
+                        }}
+                        aria-label={`Page ${i + 1} is locked`}
+                        aria-current={i === page ? "page" : undefined}
+                        className={`relative flex w-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-lg backdrop-blur-sm ${theme.lockedTile} ${
+                          isSplit ? "aspect-[4/3]" : isDouble ? "aspect-[8/3]" : "aspect-video"
+                        } ${i === page ? "ring-4 ring-[#FF6B6B]" : "ring-1 ring-black/10 hover:ring-2 hover:ring-[#FFD166]"}`}
+                      >
+                        <Lock size={18} aria-hidden="true" />
+                        <span className="text-xs font-bold">{i + 1}</span>
+                      </button>
+                    </li>
+                  ) : !isSplit ? (
                     <li key={i}>
                       <button
                         type="button"
@@ -628,7 +752,7 @@ export default function Reader({ book }) {
           </button>
 
           <div className="min-w-0 flex-1">
-            <p className={`mb-1 text-center text-xs font-bold ${theme.muted}`}>{unitLabel} {idx + 1} of {steps.length}</p>
+            <p className={`mb-1 text-center text-xs font-bold ${theme.muted}`}>{progressText}</p>
             <div
               ref={trackRef}
               role="slider"
@@ -637,7 +761,7 @@ export default function Reader({ book }) {
               aria-valuemin={1}
               aria-valuemax={steps.length}
               aria-valuenow={idx + 1}
-              aria-valuetext={`${unitLabel} ${idx + 1} of ${steps.length}`}
+              aria-valuetext={progressText}
               onPointerDown={onScrubDown}
               onPointerMove={onScrubMove}
               onPointerUp={onScrubUp}
@@ -645,8 +769,9 @@ export default function Reader({ book }) {
               onKeyDown={onScrubKey}
               className="relative flex h-6 cursor-pointer touch-none items-center"
             >
-              <div className={`h-2 w-full overflow-hidden rounded-full ${theme.track}`}>
-                <div className="h-full rounded-full bg-[#FF6B6B]" style={{ width: `${progress}%` }} />
+              <div className={`relative h-2 w-full overflow-hidden rounded-full ${theme.track}`}>
+                {locked && <div aria-hidden="true" className={`absolute inset-y-0 right-0 ${theme.lockedTrack}`} style={{ width: `${100 - lockedFrom}%` }} />}
+                <div className="relative h-full rounded-full bg-[#FF6B6B]" style={{ width: `${progress}%` }} />
               </div>
               <div
                 aria-hidden="true"
