@@ -8,17 +8,20 @@ import BookCard from "@/components/BookCard";
 import BundleCard from "@/components/monetization/BundleCard";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
-import { mockBooks, mockBundles } from "@/lib/mock-store";
+import { getBundleBooks, mockBooks } from "@/lib/mock-store";
 import { label, localizeNumber } from "@/lib/monetization-labels";
 
 /** Everything the reader has unlocked: bundles, and paid books (bought one by one or through a bundle). */
 export default function LibraryView() {
   const { lang } = useLanguage();
-  const { ready, isBookUnlocked, isBundleUnlocked, unlockBundle } = useMonetization();
+  const { ready, isBookUnlocked, isBundleUnlocked, publishedBundles, openUnlock } = useMonetization();
   const [tab, setTab] = useState("bundles");
 
-  const bundles = mockBundles.filter((b) => isBundleUnlocked(b.id));
-  const books = mockBooks.filter((b) => !b.isFree && isBookUnlocked(b));
+  const bundles = publishedBundles.filter((b) => isBundleUnlocked(b.id));
+  // Every paid book we know about: the mock catalog plus books inside bundles built in /admin.
+  const known = new Map(mockBooks.map((b) => [b.id, b]));
+  publishedBundles.forEach((b) => getBundleBooks(b).forEach((book) => known.has(book.id) || known.set(book.id, book)));
+  const books = [...known.values()].filter((b) => !b.isFree && isBookUnlocked(b));
   const tabs = [
     { id: "bundles", text: label(lang, "myBundles"), count: bundles.length },
     { id: "books", text: label(lang, "unlockedBooks"), count: books.length },
@@ -75,7 +78,7 @@ export default function LibraryView() {
                   <ul className="grid grid-cols-1 justify-items-center gap-6 sm:grid-cols-2 lg:grid-cols-3">
                     {bundles.map((bundle) => (
                       <li key={bundle.id} className="flex w-full justify-center">
-                        <BundleCard bundle={bundle} lang={lang} unlocked onUnlock={() => unlockBundle(bundle.id)} href={`/bundles/${bundle.slug}`} />
+                        <BundleCard bundle={bundle} lang={lang} unlocked onUnlock={() => openUnlock({ bundleId: bundle.id })} href={`/bundles/${bundle.slug}`} />
                       </li>
                     ))}
                   </ul>

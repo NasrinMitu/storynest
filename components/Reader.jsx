@@ -169,13 +169,13 @@ export default function Reader({ book, signedIn = false }) {
   const total = book.pages.length;
   const reduceMotion = useReducedMotion();
   const { lang } = useLanguage();
-  const { isBookUnlocked, unlockBook } = useMonetization();
+  const { isBookUnlocked, openUnlock, publishedBundles } = useMonetization();
 
   // Paid books that aren't unlocked can be read up to `previewPages`; the next slide is the paywall.
   const money = getBookMonetization(book);
-  const previewPages = Math.max(1, Math.min(money.previewPages, total));
+  const previewPages = Math.max(0, Math.min(money.previewPages, total));
   const locked = !isBookUnlocked(book) && total > previewPages;
-  const bundle = getBundleForBook(book.id);
+  const bundle = getBundleForBook(book.id, publishedBundles);
 
   // `page` is the index into book.pages. `side` (0 = left, 1 = right) only matters for Open Spread on small screens,
   // where each spread is read one image at a time.
@@ -513,7 +513,7 @@ export default function Reader({ book, signedIn = false }) {
           bundle={bundle}
           savings={bundle ? getBundleStats(bundle).savingsPercent : 0}
           signedIn={signedIn}
-          onUnlock={() => unlockBook(book.id)}
+          onUnlock={() => openUnlock({ book: { id: book.id, title: book.title, priceUsd: money.priceUsd, priceBdt: money.priceBdt } })}
           onToggle={toggleControls}
         />
       ) : isSplit ? (

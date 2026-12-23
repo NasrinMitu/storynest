@@ -1,11 +1,12 @@
 import { redirect } from "next/navigation";
-import AdminNav from "@/components/admin/AdminNav";
+import AdminShell from "@/components/admin/AdminShell";
+import { MonetizationProvider } from "@/context/MonetizationContext";
 import { isAdminUser } from "@/lib/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: { default: "Admin", template: "%s | StoryNest Admin" }, robots: { index: false } };
+export const metadata = { title: { default: "Admin", template: "%s | StoryNest Admin" }, robots: { index: false, follow: false } };
 
 export default async function AdminLayout({ children }) {
   // The proxy already blocks non-admins; checking again here keeps /admin safe even if the proxy is misconfigured.
@@ -15,11 +16,11 @@ export default async function AdminLayout({ children }) {
     user = (await supabase.auth.getUser()).data.user;
   }
   if (!isAdminUser(user)) redirect("/sign-in?next=/admin");
+  const email = user.email;
 
   return (
-    <div className="min-h-screen bg-primary-bg">
-      <AdminNav />
-      <div className="mx-auto max-w-6xl px-4 py-8">{children}</div>
-    </div>
+    <MonetizationProvider>
+      <AdminShell user={{ email, initial: email.charAt(0) || "A" }}>{children}</AdminShell>
+    </MonetizationProvider>
   );
 }

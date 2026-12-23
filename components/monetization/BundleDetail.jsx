@@ -17,7 +17,7 @@ const coral = "bg-[#FF6B6B] text-white transition-colors hover:bg-[#E05252]";
 /** Core conversion page: hero, unlock progress, one-click bundle unlock, the stories, and a sticky mobile bar. */
 export default function BundleDetail({ bundle, books }) {
   const { lang } = useLanguage();
-  const { isBookUnlocked, unlockBundle } = useMonetization();
+  const { isBookUnlocked, openUnlock } = useMonetization();
   const heroRef = useRef(null);
   const [pastHero, setPastHero] = useState(false);
 
@@ -77,7 +77,7 @@ export default function BundleDetail({ bundle, books }) {
 
           {remaining > 0 ? (
             <div className="space-y-2">
-              <button type="button" onClick={() => unlockBundle(bundle.id)} className={`w-full rounded-full px-6 py-3.5 text-base font-bold leading-normal sm:w-auto ${coral}`}>
+              <button type="button" onClick={() => openUnlock({ bundleId: bundle.id })} className={`w-full rounded-full px-6 py-3.5 text-base font-bold leading-normal sm:w-auto ${coral}`}>
                 {ctaText}
               </button>
               <p className="text-sm text-[#3D2C2E]/70">
@@ -138,7 +138,7 @@ export default function BundleDetail({ bundle, books }) {
             <p className="whitespace-nowrap text-base font-extrabold leading-tight text-[#3D2C2E]">{price}</p>
             <p className="whitespace-nowrap text-xs text-[#3D2C2E]/70">{fmt(lang, "remainingLeft", { n: remaining })}</p>
           </div>
-          <button type="button" onClick={() => unlockBundle(bundle.id)} className={`shrink-0 whitespace-nowrap rounded-full px-5 py-2.5 text-sm font-bold leading-normal ${coral}`}>
+          <button type="button" onClick={() => openUnlock({ bundleId: bundle.id })} className={`shrink-0 whitespace-nowrap rounded-full px-5 py-2.5 text-sm font-bold leading-normal ${coral}`}>
             {label(lang, "unlockAll")}
           </button>
         </div>

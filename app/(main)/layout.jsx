@@ -4,6 +4,7 @@ import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import { FavoritesProvider } from "@/context/FavoritesContext";
 import { LanguageProvider } from "@/context/LanguageContext";
+import UnlockModalHost from "@/components/monetization/UnlockModal";
 import { MonetizationProvider } from "@/context/MonetizationContext";
 import { isAdminUser } from "@/lib/admin";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
@@ -26,6 +27,7 @@ export default async function MainLayout({ children }) {
             <Footer />
           </div>
         </FavoritesProvider>
+        <UnlockModalHost />
       </MonetizationProvider>
     </LanguageProvider>
   );

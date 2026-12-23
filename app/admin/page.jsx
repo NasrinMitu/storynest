@@ -1,80 +1,56 @@
-import Image from "next/image";
 import Link from "next/link";
-import DeleteBookButton from "@/components/admin/DeleteBookButton";
-import TemplateCard, { TemplateBadge } from "@/components/admin/TemplateCard";
-import { PLACEHOLDER_COVER, AGE_LEVELS, TEMPLATES } from "@/lib/constants";
+import { BookOpen, Layers, Plus, Receipt } from "lucide-react";
 import { createClient } from "@/lib/supabase/server";
 
-export const metadata = { title: "Dashboard" };
+export const metadata = { title: "Home" };
 
-export default async function AdminDashboard() {
+const cards = [
+  { href: "/admin/books/new", label: "New Book", hint: "Start from a template", icon: Plus },
+  { href: "/admin/books", label: "All Books", hint: "Edit or remove stories", icon: BookOpen },
+  { href: "/admin/bundles", label: "Bundles", hint: "Group stories and set prices", icon: Layers },
+  { href: "/admin/orders", label: "Orders", hint: "See recent purchases", icon: Receipt },
+];
+
+export default async function AdminHomePage() {
   const supabase = await createClient();
-  const { data: books, error } = await supabase
-    .from("books")
-    .select("*, book_pages(illustration_url, secondary_illustration_url)")
-    .order("created_at", { ascending: false });
+  const { data: books } = await supabase.from("books").select("id, featured");
+  const total = books?.length;
+  const featured = books?.filter((b) => b.featured).length;
 
   return (
     <>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-bold">Books</h1>
-        <Link href="/admin/books/new" className="rounded-full bg-primary-accent px-5 py-2.5 font-semibold text-white hover:bg-primary-accent-hover">
-          + New Book
-        </Link>
-      </div>
+      <h1 className="mb-1 text-3xl font-bold">Welcome back</h1>
+      <p className="mb-8 text-[#3D2C2E]/70">Here&apos;s a quick look at your StoryNest shelves.</p>
 
-      <section aria-labelledby="templates-heading" className="mb-8">
-        <h2 id="templates-heading" className="mb-3 text-xl font-bold">Create from Template</h2>
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          {Object.keys(TEMPLATES).map((t) => (
-            <TemplateCard key={t} template={t} href={`/admin/books/new?template=${t}`} />
-          ))}
-        </div>
-      </section>
-
-      {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-4 text-red-700">Couldn&apos;t load books: {error.message}</p>}
-
-      {!error && books.length === 0 ? (
-        <p className="rounded-2xl bg-white p-10 text-center shadow">No books yet. Click “+ New Book” to add your first story.</p>
-      ) : (
-        <div className="overflow-x-auto rounded-2xl bg-white shadow">
-          <table className="w-full min-w-[52rem] text-left text-sm">
-            <thead className="bg-secondary-accent/30 text-xs uppercase tracking-wide">
-              <tr>
-                {["Cover", "Title", "Author", "Category", "Template", "Age level", "Pages", "Featured", "Actions"].map((h) => (
-                  <th key={h} scope="col" className="px-4 py-3">{h}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-secondary-accent/30">
-              {books?.map((b) => (
-                <tr key={b.id}>
-                  <td className="px-4 py-3">
-                    <div className="relative h-16 w-12 overflow-hidden rounded bg-secondary-accent/20">
-                      <Image src={b.cover_url || PLACEHOLDER_COVER} alt="" fill sizes="48px" className="object-cover" />
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 font-semibold">{b.title}</td>
-                  <td className="px-4 py-3">{b.author}</td>
-                  <td className="px-4 py-3">{b.category}</td>
-                  <td className="px-4 py-3"><TemplateBadge template={b.template} /></td>
-                  <td className="px-4 py-3">{b.age_level} <span className="text-text-dark/60">({AGE_LEVELS[b.age_level]?.ages})</span></td>
-                  <td className="px-4 py-3">{b.book_pages.length}</td>
-                  <td className="px-4 py-3">
-                    {b.featured && <span className="rounded-full bg-support-green/20 px-2.5 py-1 text-xs font-bold">Featured</span>}
-                  </td>
-                  <td className="px-4 py-3">
-                    <span className="flex items-start gap-4">
-                      <Link href={`/admin/books/${b.id}/edit`} className="font-semibold text-primary-accent hover:underline">Edit</Link>
-                      <DeleteBookButton id={b.id} title={b.title} urls={[b.cover_url, ...b.book_pages.flatMap((p) => [p.illustration_url, p.secondary_illustration_url])].filter(Boolean)} />
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+      {total !== undefined && (
+        <dl className="mb-8 grid grid-cols-2 gap-4 sm:max-w-md">
+          <div className="rounded-2xl border border-[#3D2C2E]/10 bg-white p-5 shadow-sm">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-[#3D2C2E]/60">Books</dt>
+            <dd className="mt-1 text-3xl font-bold">{total}</dd>
+          </div>
+          <div className="rounded-2xl border border-[#3D2C2E]/10 bg-white p-5 shadow-sm">
+            <dt className="text-xs font-semibold uppercase tracking-wide text-[#3D2C2E]/60">Featured</dt>
+            <dd className="mt-1 text-3xl font-bold">{featured}</dd>
+          </div>
+        </dl>
       )}
+
+      <h2 className="mb-3 text-xl font-bold">Quick actions</h2>
+      <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {cards.map(({ href, label, hint, icon: Icon }) => (
+          <li key={href}>
+            <Link href={href} className="flex h-full items-start gap-3 rounded-2xl border border-[#3D2C2E]/10 bg-white p-4 shadow-sm transition-colors hover:border-[#FF6B6B]/50 hover:bg-[#FFD166]/10">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#FF6B6B]/10 text-[#E05252]">
+                <Icon size={20} aria-hidden="true" />
+              </span>
+              <span>
+                <span className="block font-semibold">{label}</span>
+                <span className="block text-sm text-[#3D2C2E]/60">{hint}</span>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
     </>
   );
 }

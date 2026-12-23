@@ -10,9 +10,9 @@ import { toBengaliDigits } from "@/lib/mock-store";
 import { label } from "@/lib/monetization-labels";
 
 /** Hero banner, age-level strip and animated grid for /bundles. */
-export default function BundlesDirectory({ bundles }) {
+export default function BundlesDirectory() {
   const { lang } = useLanguage();
-  const { isBundleUnlocked, unlockBundle } = useMonetization();
+  const { publishedBundles: bundles, isBundleUnlocked, openUnlock } = useMonetization();
   const [level, setLevel] = useState("all");
   const visible = bundles.filter((b) => level === "all" || b.ageLevel === level);
 
@@ -66,7 +66,7 @@ export default function BundlesDirectory({ bundles }) {
                   transition={{ duration: 0.25 }}
                   className="flex w-full justify-center"
                 >
-                  <BundleCard bundle={bundle} lang={lang} unlocked={isBundleUnlocked(bundle.id)} onUnlock={() => unlockBundle(bundle.id)} href={`/bundles/${bundle.slug}`} />
+                  <BundleCard bundle={bundle} lang={lang} unlocked={isBundleUnlocked(bundle.id)} onUnlock={() => openUnlock({ bundleId: bundle.id })} href={`/bundles/${bundle.slug}`} />
                 </motion.li>
               ))}
             </AnimatePresence>

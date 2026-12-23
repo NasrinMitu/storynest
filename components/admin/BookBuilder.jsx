@@ -3,13 +3,31 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowDown, ArrowLeftRight, ArrowUp, ImagePlus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, ArrowUp, ImagePlus, Lock, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { MEDIA_BUCKET } from "@/lib/supabase/config";
 import { mediaPathFromUrl } from "@/lib/media";
 import { splitStory } from "@/lib/splitStory";
 import { AGE_LEVELS, CATEGORIES, DEFAULT_TEMPLATE, TEMPLATES } from "@/lib/constants";
 import TemplateCard from "./TemplateCard";
+
+// Browsers that saved pricing before the database migration keep it here (see supabase/migrations/add_book_pricing.sql).
+const PRICING_MIRROR_KEY = "storynest-mock-pricing";
+const readMirror = (id) => {
+  try {
+    return JSON.parse(window.localStorage.getItem(PRICING_MIRROR_KEY))?.[id] ?? null;
+  } catch {
+    return null;
+  }
+};
+const writeMirror = (id, value) => {
+  try {
+    const all = JSON.parse(window.localStorage.getItem(PRICING_MIRROR_KEY)) || {};
+    window.localStorage.setItem(PRICING_MIRROR_KEY, JSON.stringify({ ...all, [id]: value }));
+  } catch {
+    // Storage unavailable; the price just isn't remembered locally.
+  }
+};
 
 const MAX_BYTES = 10 * 1024 * 1024; // matches the bucket limit in schema.sql
 const input = "mt-1 w-full rounded-xl border border-muted-gray/50 bg-white px-3 py-2 font-normal";
@@ -75,7 +93,7 @@ function AltText({ label, value, onChange }) {
   );
 }
 
-export default function BookBuilder({ initial, initialTemplate }) {
+export default function BookBuilder({ initial, initialTemplate, pricingEnabled = false }) {
   const router = useRouter();
   const editing = Boolean(initial);
 
@@ -94,6 +112,12 @@ export default function BookBuilder({ initial, initialTemplate }) {
       blankPage({ text: p.text, url: p.illustration, preview: p.illustration, url2: p.secondary, preview2: p.secondary }),
     ),
   );
+  const [pricing, setPricing] = useState({
+    isFree: initial?.isFree ?? true,
+    priceUsd: initial && !initial.isFree ? String(initial.priceUsd) : "",
+    priceBdt: initial && !initial.isFree ? String(initial.priceBdt) : "",
+    previewPages: String(initial?.previewPages ?? 2),
+  });
   const [splitOpen, setSplitOpen] = useState(false);
   const [story, setStory] = useState("");
   const [mode, setMode] = useState("blank");
@@ -112,6 +136,12 @@ export default function BookBuilder({ initial, initialTemplate }) {
     const set = blobs.current;
     return () => set.forEach((u) => URL.revokeObjectURL(u));
   }, []);
+  // Without the pricing columns the database can't hold a price, so an edit shows what this browser last saved.
+  useEffect(() => {
+    if (pricingEnabled || !initial) return;
+    const saved = readMirror(initial.id);
+    if (saved) setPricing({ isFree: saved.isFree, priceUsd: saved.isFree ? "" : String(saved.priceUsd), priceBdt: saved.isFree ? "" : String(saved.priceBdt), previewPages: String(saved.previewPages) });
+  }, [pricingEnabled, initial]);
   const preview = (file) => {
     const u = URL.createObjectURL(file);
     blobs.current.add(u);
@@ -120,6 +150,9 @@ export default function BookBuilder({ initial, initialTemplate }) {
   const release = (u) => {
     if (u && blobs.current.delete(u)) URL.revokeObjectURL(u);
   };
+
+  const setPrice = (k) => (e) => setPricing((v) => ({ ...v, [k]: e.target.value }));
+  const previewCount = Math.max(0, Math.floor(Number(pricing.previewPages)) || 0);
 
   const setField = (k) => (e) => setMeta((m) => ({ ...m, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
 
@@ -280,6 +313,16 @@ export default function BookBuilder({ initial, initialTemplate }) {
       if (isSplit && !p.text.trim()) return setError(`Page ${i + 1} needs some story text.`);
     }
 
+    const priceUsd = Number(pricing.priceUsd);
+    const priceBdt = Number(pricing.priceBdt);
+    if (!pricing.isFree) {
+      if (!(priceUsd > 0) || !(priceBdt > 0)) return setError("A paid book needs a price in both USD and BDT.");
+      if (!Number.isFinite(Number(pricing.previewPages)) || Number(pricing.previewPages) < 0) return setError("Preview pages can't be negative.");
+    }
+    const priceFields = pricing.isFree
+      ? { is_free: true, price_usd: 0, price_bdt: 0, preview_pages: previewCount }
+      : { is_free: false, price_usd: priceUsd, price_bdt: Math.round(priceBdt), preview_pages: previewCount };
+
     setSaving(true);
     const supabase = createClient();
     const uploaded = [];
@@ -313,7 +356,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
       const secondUrls = isSpread ? urls.slice(1 + pages.length) : [];
 
       setStatus("Saving…");
-      const { error: err } = await supabase.rpc("save_book", {
+      const { data: savedId, error: err } = await supabase.rpc("save_book", {
         p_book: {
           id: initial?.id ?? null,
           title,
@@ -324,6 +367,8 @@ export default function BookBuilder({ initial, initialTemplate }) {
           cover_url: coverUrl || null,
           featured: meta.featured,
           template,
+          // Extra keys are ignored until the pricing migration has been run.
+          ...priceFields,
         },
         p_pages: pages.map((p, i) => ({
           text: p.text.trim(),
@@ -332,6 +377,9 @@ export default function BookBuilder({ initial, initialTemplate }) {
         })),
       });
       if (err) throw new Error(err.message);
+      if (!pricingEnabled && savedId) {
+        writeMirror(savedId, { isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages });
+      }
 
       // Saved. Delete images this edit no longer uses (best effort).
       if (editing) {
@@ -343,7 +391,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
         if (stale.length) await supabase.storage.from(MEDIA_BUCKET).remove(stale);
       }
 
-      router.push("/admin");
+      router.push("/admin/books");
       router.refresh();
     } catch (err) {
       if (uploaded.length) await supabase.storage.from(MEDIA_BUCKET).remove(uploaded);
@@ -352,6 +400,16 @@ export default function BookBuilder({ initial, initialTemplate }) {
       setStatus("");
     }
   };
+
+  // Paid books: the first `previewCount` pages are the free preview, the rest sit behind the paywall.
+  const accessBadge = (i) =>
+    pricing.isFree ? null : i < previewCount ? (
+      <span className="inline-flex items-center rounded-full bg-[#06D6A0] px-2.5 py-0.5 text-xs font-bold text-white">Public Preview</span>
+    ) : (
+      <span className="inline-flex items-center gap-1 rounded-full bg-[#FFD166]/60 px-2.5 py-0.5 text-xs font-bold text-[#3D2C2E]">
+        <Lock size={12} aria-hidden="true" /> Locked Paid
+      </span>
+    );
 
   const moveButtons = (p, i) => (
     <>
@@ -365,7 +423,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
     <form onSubmit={save} className="space-y-8">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-3xl font-bold">{editing ? "Edit book" : "New book"}</h1>
-        <Link href="/admin" className="text-sm font-semibold text-primary-accent hover:underline">← Back to dashboard</Link>
+        <Link href="/admin/books" className="text-sm font-semibold text-primary-accent hover:underline">← Back to books</Link>
       </div>
 
       <fieldset disabled={saving} className="grid gap-6 rounded-2xl bg-white p-6 shadow md:grid-cols-[1fr_240px]">
@@ -422,6 +480,42 @@ export default function BookBuilder({ initial, initialTemplate }) {
         </div>
       </fieldset>
 
+      <fieldset disabled={saving} className="space-y-4 rounded-2xl bg-white p-6 shadow">
+        <legend className="sr-only">Pricing and access</legend>
+        <h2 className="text-2xl font-bold">Pricing &amp; Access</h2>
+        <div role="group" aria-label="Access" className="inline-grid grid-cols-2 gap-1 rounded-full border border-muted-gray/50 bg-white p-1 text-sm font-semibold">
+          {[[true, "Free"], [false, "Paid"]].map(([value, text]) => (
+            <button
+              key={text}
+              type="button"
+              aria-pressed={pricing.isFree === value}
+              onClick={() => setPricing((v) => ({ ...v, isFree: value }))}
+              className={`rounded-full px-6 py-1.5 ${pricing.isFree === value ? "bg-primary-accent text-white" : "hover:bg-[#FFD166]/20"}`}
+            >
+              {text}
+            </button>
+          ))}
+        </div>
+        {!pricing.isFree && (
+          <div className="grid gap-4 sm:grid-cols-3">
+            <label className="text-sm font-semibold">USD price
+              <input className={input} type="number" min="0" step="0.01" inputMode="decimal" placeholder="1.99" value={pricing.priceUsd} onChange={setPrice("priceUsd")} />
+            </label>
+            <label className="text-sm font-semibold">BDT price
+              <input className={input} type="number" min="0" step="1" inputMode="numeric" placeholder="199" value={pricing.priceBdt} onChange={setPrice("priceBdt")} />
+            </label>
+            <label className="text-sm font-semibold">Preview pages
+              <input className={input} type="number" min="0" step="1" inputMode="numeric" value={pricing.previewPages} onChange={setPrice("previewPages")} />
+            </label>
+          </div>
+        )}
+        {!pricing.isFree && !pricingEnabled && (
+          <p role="note" className="rounded-xl bg-[#FFD166]/30 p-3 text-sm font-semibold">
+            The database doesn&apos;t have pricing columns yet, so this price is only remembered in this browser. Run <code>supabase/migrations/add_book_pricing.sql</code> to make it live.
+          </p>
+        )}
+      </fieldset>
+
       <section className="space-y-4" aria-labelledby="pages-heading">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 id="pages-heading" className="text-2xl font-bold">{isSpread ? "Spreads" : "Pages"} <span className="text-base font-normal text-text-dark/60">({pages.length})</span></h2>
@@ -471,11 +565,20 @@ export default function BookBuilder({ initial, initialTemplate }) {
         </label>
 
         <ol className="space-y-4">
-          {pages.map((p, i) =>
+          {pages.flatMap((p, i) => [
+            ...(!pricing.isFree && i === previewCount
+              ? [
+                  <li key={`paywall-${p.key}`} aria-label="Paywall starts here" className="flex items-center gap-3 text-xs font-bold uppercase tracking-wide text-amber-700">
+                    <span aria-hidden="true" className="h-px flex-1 bg-amber-400" />
+                    <span>— Paywall starts below this line —</span>
+                    <span aria-hidden="true" className="h-px flex-1 bg-amber-400" />
+                  </li>,
+                ]
+              : []),
             isSplit ? (
               <li key={p.key} className="grid gap-4 rounded-2xl bg-white p-4 shadow md:grid-cols-[220px_1fr]">
                 <div className="space-y-2">
-                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1}</p>
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1} {accessBadge(i)}</p>
                   <div className="flex aspect-[4/3] items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
                     {p.preview ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -503,7 +606,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
             ) : isSpread ? (
               <li key={p.key} className="space-y-3 rounded-2xl bg-white p-4 shadow">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Spread {i + 1}</p>
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-bold uppercase tracking-wide text-primary-accent">Spread {i + 1} {accessBadge(i)}</p>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className={smallButton} disabled={!p.preview2} onClick={() => swapSides(p.key)}>
                       <ArrowLeftRight size={16} aria-hidden="true" /> Swap sides
@@ -533,7 +636,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
             ) : (
               <li key={p.key} className="grid gap-4 rounded-2xl bg-white p-4 shadow md:grid-cols-[minmax(0,420px)_1fr]">
                 <div className="space-y-2">
-                  <p className="text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1}</p>
+                  <p className="flex flex-wrap items-center gap-2 text-sm font-bold uppercase tracking-wide text-primary-accent">Page {i + 1} {accessBadge(i)}</p>
                   <div className="flex aspect-video items-center justify-center overflow-hidden rounded-xl bg-secondary-accent/20 text-sm text-text-dark/60">
                     {p.preview ? (
                       // eslint-disable-next-line @next/next/no-img-element
@@ -553,7 +656,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
                 </div>
               </li>
             ),
-          )}
+          ])}
         </ol>
       </section>
 
@@ -563,7 +666,7 @@ export default function BookBuilder({ initial, initialTemplate }) {
         <button type="submit" disabled={saving} className="rounded-full bg-primary-accent px-8 py-3 font-semibold text-white hover:bg-primary-accent-hover disabled:opacity-60">
           {saving ? status || "Saving…" : editing ? "Save changes" : "Publish book"}
         </button>
-        <Link href="/admin" className="font-semibold hover:underline">Cancel</Link>
+        <Link href="/admin/books" className="font-semibold hover:underline">Cancel</Link>
       </div>
     </form>
   );

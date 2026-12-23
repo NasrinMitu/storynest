@@ -4,6 +4,7 @@ import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import BookCard from "@/components/BookCard";
 import BooksCarousel from "@/components/BooksCarousel";
 import { useAccessFilter } from "@/components/monetization/AccessPills";
+import { useMonetization } from "@/context/MonetizationContext";
 import { matchesAccess } from "@/lib/mock-store";
 
 /**
@@ -12,7 +13,8 @@ import { matchesAccess } from "@/lib/mock-store";
  */
 export default function BooksResults({ books, filtered }) {
   const access = useAccessFilter();
-  const visible = books.filter((b) => matchesAccess(b, access));
+  const { publishedBundles } = useMonetization();
+  const visible = books.filter((b) => matchesAccess(b, access, publishedBundles));
   const showGrid = filtered || access !== "all";
 
   const featured = books.filter((b) => b.featured);

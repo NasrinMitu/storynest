@@ -1,5 +1,5 @@
 import BundlesDirectory from "@/components/monetization/BundlesDirectory";
-import { SHOW_MOCK_CATALOG, mockBundles } from "@/lib/mock-store";
+import { SHOW_MOCK_CATALOG } from "@/lib/mock-store";
 
 export const metadata = {
   title: "Story Bundles",
@@ -10,5 +10,5 @@ export const metadata = {
 };
 
 export default function BundlesPage() {
-  return <BundlesDirectory bundles={SHOW_MOCK_CATALOG ? mockBundles : []} />;
+  return <BundlesDirectory />;
 }

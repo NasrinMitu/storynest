@@ -1,57 +1,96 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { getBookMonetization, mockBundles } from "@/lib/mock-store";
+import { SHOW_MOCK_CATALOG, getBookMonetization, mockBundles, mockOrders } from "@/lib/mock-store";
 
-const STORAGE_KEY = "storynest-mock-purchases";
+const PURCHASES_KEY = "storynest-mock-purchases";
+const BUNDLES_KEY = "storynest-mock-bundles";
+const ORDERS_KEY = "storynest-mock-orders";
 const MonetizationContext = createContext(null);
 
-function readStorage() {
+function read(key, fallback) {
   try {
-    const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
-    return {
-      books: Array.isArray(saved?.books) ? saved.books : [],
-      bundles: Array.isArray(saved?.bundles) ? saved.bundles : [],
-    };
+    const saved = JSON.parse(window.localStorage.getItem(key));
+    return saved && typeof saved === "object" ? { ...fallback, ...saved } : fallback;
   } catch {
-    return { books: [], bundles: [] };
+    return fallback;
   }
 }
 
-const add = (list, id) => (list.includes(id) ? list : [...list, id]);
-const remove = (list, id) => list.filter((x) => x !== id);
+function write(key, value) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage can be blocked or full; changes then last for this visit only.
+  }
+}
 
-/** Mock purchases kept in localStorage. Nothing is charged; this is for building and testing the paywall UI. */
-export function MonetizationProvider({ children, bundles = mockBundles }) {
+const list = (v) => (Array.isArray(v) ? v : []);
+const add = (l, id) => (l.includes(id) ? l : [...l, id]);
+const remove = (l, id) => l.filter((x) => x !== id);
+
+/**
+ * Mock purchases, bundles built in /admin, and orders. All of it lives in localStorage, so nothing is charged
+ * and nothing leaves this browser. Swap the reads and writes for Supabase calls when payments are real.
+ */
+export function MonetizationProvider({ children }) {
   const [unlockedBookIds, setBooks] = useState([]);
   const [unlockedBundleIds, setBundles] = useState([]);
+  const [customBundles, setCustomBundles] = useState([]);
+  const [deletedBundleIds, setDeletedBundleIds] = useState([]);
+  const [newOrders, setNewOrders] = useState([]);
   const [ready, setReady] = useState(false);
+  const [unlockRequest, setUnlockRequest] = useState(null);
+  const openUnlock = useCallback((request) => setUnlockRequest(request), []);
+  const closeUnlock = useCallback(() => setUnlockRequest(null), []);
 
   // Read after mount so server and client render the same HTML.
   useEffect(() => {
-    const saved = readStorage();
-    setBooks(saved.books);
-    setBundles(saved.bundles);
+    const load = () => {
+      const p = read(PURCHASES_KEY, {});
+      setBooks(list(p.books));
+      setBundles(list(p.bundles));
+      const b = read(BUNDLES_KEY, {});
+      setCustomBundles(list(b.custom));
+      setDeletedBundleIds(list(b.deleted));
+      setNewOrders(list(read(ORDERS_KEY, {}).orders));
+    };
+    load();
     setReady(true);
     const sync = (e) => {
-      if (e.key !== STORAGE_KEY) return;
-      const next = readStorage();
-      setBooks(next.books);
-      setBundles(next.bundles);
+      if ([PURCHASES_KEY, BUNDLES_KEY, ORDERS_KEY].includes(e.key)) load();
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, []);
 
-  // Save only after the first read, so the empty initial state never overwrites saved purchases.
+  // Save only after the first read, so the empty initial state never overwrites saved data.
   useEffect(() => {
-    if (!ready) return;
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ books: unlockedBookIds, bundles: unlockedBundleIds }));
-    } catch {
-      // Storage can be blocked; purchases then last for this visit only.
-    }
+    if (ready) write(PURCHASES_KEY, { books: unlockedBookIds, bundles: unlockedBundleIds });
   }, [ready, unlockedBookIds, unlockedBundleIds]);
+  useEffect(() => {
+    if (ready) write(BUNDLES_KEY, { custom: customBundles, deleted: deletedBundleIds });
+  }, [ready, customBundles, deletedBundleIds]);
+  useEffect(() => {
+    if (ready) write(ORDERS_KEY, { orders: newOrders });
+  }, [ready, newOrders]);
+
+  // Seed bundles (when the mock catalog is visible) with admin edits and deletions applied, then bundles created in /admin.
+  const bundles = useMemo(() => {
+    const seed = SHOW_MOCK_CATALOG ? mockBundles : [];
+    const edited = new Map(customBundles.map((b) => [b.id, b]));
+    const seedIds = new Set(seed.map((b) => b.id));
+    return [
+      ...seed.filter((b) => !deletedBundleIds.includes(b.id)).map((b) => edited.get(b.id) ?? b),
+      ...customBundles.filter((b) => !seedIds.has(b.id)),
+    ];
+  }, [customBundles, deletedBundleIds]);
+  const publishedBundles = useMemo(() => bundles.filter((b) => b.status !== "draft"), [bundles]);
+
+  const orders = useMemo(
+    () => [...(SHOW_MOCK_CATALOG ? mockOrders : []), ...newOrders].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+    [newOrders],
+  );
 
   // Free, unlocked on its own, or part of an unlocked bundle. Accepts a book id, or a book object that has monetization fields.
   const isBookUnlocked = useCallback(
@@ -59,16 +98,16 @@ export function MonetizationProvider({ children, bundles = mockBundles }) {
       const id = typeof bookOrId === "object" && bookOrId !== null ? bookOrId.id : bookOrId;
       if (getBookMonetization(bookOrId).isFree) return true;
       if (unlockedBookIds.includes(id)) return true;
-      return bundles.some((b) => unlockedBundleIds.includes(b.id) && b.bookIds.includes(id));
+      return bundles.some((b) => unlockedBundleIds.includes(b.id) && b.bookIds.includes(Number(id)));
     },
     [unlockedBookIds, unlockedBundleIds, bundles],
   );
 
   const value = useMemo(
     () => ({
+      ready,
       unlockedBookIds,
       unlockedBundleIds,
-      ready,
       isBookUnlocked,
       isBundleUnlocked: (bundleId) => unlockedBundleIds.includes(bundleId),
       unlockBook: (id) => setBooks((l) => add(l, id)),
@@ -81,8 +120,33 @@ export function MonetizationProvider({ children, bundles = mockBundles }) {
         setBooks([]);
         setBundles([]);
       },
+
+      // Bundles: `bundles` includes drafts (for /admin), `publishedBundles` is what the public site shows.
+      bundles,
+      publishedBundles,
+      saveBundle: (bundle) => {
+        setCustomBundles((l) => [...l.filter((b) => b.id !== bundle.id), bundle]);
+        setDeletedBundleIds((l) => remove(l, bundle.id));
+      },
+      deleteBundle: (id) => {
+        setCustomBundles((l) => l.filter((b) => b.id !== id));
+        setDeletedBundleIds((l) => add(l, id));
+      },
+
+      // Orders (newest first).
+      orders,
+      addOrder: (order) => {
+        const created = { id: `ord-${Date.now()}`, createdAt: new Date().toISOString(), status: "paid", ...order };
+        setNewOrders((l) => [...l, created]);
+        return created;
+      },
+
+      // The checkout preview. openUnlock({ book: { id, title, priceUsd, priceBdt } }) or openUnlock({ bundleId }).
+      unlockRequest,
+      openUnlock,
+      closeUnlock,
     }),
-    [unlockedBookIds, unlockedBundleIds, ready, isBookUnlocked],
+    [ready, unlockedBookIds, unlockedBundleIds, isBookUnlocked, bundles, publishedBundles, orders, unlockRequest, openUnlock, closeUnlock],
   );
 
   return <MonetizationContext.Provider value={value}>{children}</MonetizationContext.Provider>;

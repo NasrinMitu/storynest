@@ -3,11 +3,13 @@
 import Link from "next/link";
 import BundleGrid from "@/components/monetization/BundleGrid";
 import { useLanguage } from "@/context/LanguageContext";
+import { useMonetization } from "@/context/MonetizationContext";
 import { label } from "@/lib/monetization-labels";
 
-/** Home page strip under Featured Books. Renders nothing when there are no bundles. */
-export default function StoryBundlesSection({ bundles }) {
+/** Home page strip under Featured Books (up to 3 published bundles). Renders nothing when there are none. */
+export default function StoryBundlesSection() {
   const { lang } = useLanguage();
+  const bundles = useMonetization().publishedBundles.slice(0, 3);
   if (!bundles.length) return null;
 
   return (

@@ -13,7 +13,7 @@ import { fmt, label } from "@/lib/monetization-labels";
 export default function BookActions({ id, title, monetization }) {
   const { isFavorite, toggleFavorite, ready } = useFavorites();
   const { lang } = useLanguage();
-  const { isBookUnlocked, unlockBook } = useMonetization();
+  const { isBookUnlocked, openUnlock } = useMonetization();
   const [status, setStatus] = useState("");
   const liked = isFavorite(id);
 
@@ -57,12 +57,14 @@ export default function BookActions({ id, title, monetization }) {
           </button>
           {locked ? (
             <>
-              <Link href={`/books/${id}/read`} className={primary}>
-                {fmt(lang, m.previewPages === 1 ? "readFreePreviewOne" : "readFreePreview", { n: m.previewPages })}
-              </Link>
+              {m.previewPages > 0 && (
+                <Link href={`/books/${id}/read`} className={primary}>
+                  {fmt(lang, m.previewPages === 1 ? "readFreePreviewOne" : "readFreePreview", { n: m.previewPages })}
+                </Link>
+              )}
               <button
                 type="button"
-                onClick={() => unlockBook(id)}
+                onClick={() => openUnlock({ book: { id, title, priceUsd: m.priceUsd, priceBdt: m.priceBdt } })}
                 className="rounded-full border-2 border-[#FFD166] bg-[#FFD166]/20 px-6 py-2 font-semibold text-[#3D2C2E] transition-colors hover:bg-[#FFD166]/40"
               >
                 {fmt(lang, "buyBook", { price: formatPrice(m.priceUsd, m.priceBdt, lang) })}
