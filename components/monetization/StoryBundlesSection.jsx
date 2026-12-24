@@ -4,12 +4,13 @@ import Link from "next/link";
 import BundleGrid from "@/components/monetization/BundleGrid";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
+import { isBundleFeatured } from "@/lib/mock-store";
 import { label } from "@/lib/monetization-labels";
 
-/** Home page strip under Featured Books (up to 3 published bundles). Renders nothing when there are none. */
+/** Home page strip under Featured Books (up to 3 published bundles with the Featured switch on). Renders nothing when there are none. */
 export default function StoryBundlesSection() {
   const { lang } = useLanguage();
-  const bundles = useMonetization().publishedBundles.slice(0, 3);
+  const bundles = useMonetization().publishedBundles.filter(isBundleFeatured).slice(0, 3);
   if (!bundles.length) return null;
 
   return (
