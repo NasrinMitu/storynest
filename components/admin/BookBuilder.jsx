@@ -3,31 +3,18 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowDown, ArrowLeftRight, ArrowUp, ImagePlus, Lock, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, ArrowDown, ArrowLeftRight, ArrowUp, Copy, ExternalLink, ImagePlus, Lock, Trash2, X } from "lucide-react";
+import { useMonetization } from "@/context/MonetizationContext";
 import { createClient } from "@/lib/supabase/client";
 import { MEDIA_BUCKET } from "@/lib/supabase/config";
 import { mediaPathFromUrl } from "@/lib/media";
+import { applyMirror, readAllExtras, readAllPricing, writeExtras, writePricing } from "@/lib/book-mirror";
+import { deleteBooks, duplicateBook, setStatus } from "@/lib/book-actions";
+import { STATUS_LABELS } from "@/lib/book-model";
 import { splitStory } from "@/lib/splitStory";
-import { AGE_LEVELS, CATEGORIES, DEFAULT_TEMPLATE, TEMPLATES } from "@/lib/constants";
+import { AGE_LEVELS, CATEGORIES, DEFAULT_TEMPLATE, PLACEHOLDER_COVER, TEMPLATES } from "@/lib/constants";
+import ConfirmDialog from "./ConfirmDialog";
 import TemplateCard from "./TemplateCard";
-
-// Browsers that saved pricing before the database migration keep it here (see supabase/migrations/add_book_pricing.sql).
-const PRICING_MIRROR_KEY = "storynest-mock-pricing";
-const readMirror = (id) => {
-  try {
-    return JSON.parse(window.localStorage.getItem(PRICING_MIRROR_KEY))?.[id] ?? null;
-  } catch {
-    return null;
-  }
-};
-const writeMirror = (id, value) => {
-  try {
-    const all = JSON.parse(window.localStorage.getItem(PRICING_MIRROR_KEY)) || {};
-    window.localStorage.setItem(PRICING_MIRROR_KEY, JSON.stringify({ ...all, [id]: value }));
-  } catch {
-    // Storage unavailable; the price just isn't remembered locally.
-  }
-};
 
 const MAX_BYTES = 10 * 1024 * 1024; // matches the bucket limit in schema.sql
 const input = "mt-1 w-full rounded-xl border border-muted-gray/50 bg-white px-3 py-2 font-normal";
@@ -93,17 +80,21 @@ function AltText({ label, value, onChange }) {
   );
 }
 
-export default function BookBuilder({ initial, initialTemplate, pricingEnabled = false }) {
+export default function BookBuilder({ initial, initialTemplate, pricingEnabled = false, crudEnabled = false, collectionOptions = [] }) {
   const router = useRouter();
+  const { bundles, ready: bundlesReady, saveBundle } = useMonetization();
   const editing = Boolean(initial);
+  const support = { pricing: pricingEnabled, crud: crudEnabled };
 
   const [template, setTemplate] = useState(initial?.template ?? initialTemplate ?? DEFAULT_TEMPLATE);
   const [meta, setMeta] = useState({
     title: initial?.title ?? "",
+    titleBn: initial?.titleBn ?? "",
     author: initial?.author ?? "",
     category: initial?.category ?? CATEGORIES[0],
     ageLevel: initial?.ageLevel ?? 3,
     description: initial?.description ?? "",
+    descriptionBn: initial?.descriptionBn ?? "",
     featured: initial?.featured ?? false,
   });
   const [cover, setCover] = useState({ file: null, url: initial?.coverUrl ?? null, preview: initial?.coverUrl ?? null });
@@ -118,13 +109,24 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
     priceBdt: initial && !initial.isFree ? String(initial.priceBdt) : "",
     previewPages: String(initial?.previewPages ?? 2),
   });
+  const [collections, setCollections] = useState(initial?.collections ?? []);
+  const [collectionInput, setCollectionInput] = useState("");
+  const [bundleIds, setBundleIds] = useState(() => new Set());
+  const bundlesLoaded = useRef(false);
+  const [localCollections, setLocalCollections] = useState([]);
+  const [coverRatio, setCoverRatio] = useState("3/4");
+  const [status, setBookStatus] = useState(initial?.status ?? "draft");
+  const [confirm, setConfirm] = useState(null); // "delete" | null
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
   const [splitOpen, setSplitOpen] = useState(false);
   const [story, setStory] = useState("");
   const [mode, setMode] = useState("blank");
   const [splitMessage, setSplitMessage] = useState("");
   const [error, setError] = useState("");
-  const [status, setStatus] = useState("");
+  const [progress, setProgress] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savingAs, setSavingAs] = useState("");
 
   const isSplit = template === "split";
   const isSpread = template === "double_image";
@@ -136,12 +138,35 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
     const set = blobs.current;
     return () => set.forEach((u) => URL.revokeObjectURL(u));
   }, []);
-  // Without the pricing columns the database can't hold a price, so an edit shows what this browser last saved.
+  // Without the optional columns the database can't hold a price, status, Bengali text or collections,
+  // so an edit shows what this browser last saved.
   useEffect(() => {
-    if (pricingEnabled || !initial) return;
-    const saved = readMirror(initial.id);
-    if (saved) setPricing({ isFree: saved.isFree, priceUsd: saved.isFree ? "" : String(saved.priceUsd), priceBdt: saved.isFree ? "" : String(saved.priceBdt), previewPages: String(saved.previewPages) });
-  }, [pricingEnabled, initial]);
+    if (!initial || (pricingEnabled && crudEnabled)) return;
+    const merged = applyMirror(initial, support, readAllPricing(), readAllExtras());
+    if (merged === initial) return;
+    if (!pricingEnabled) {
+      setPricing({ isFree: merged.isFree, priceUsd: merged.isFree ? "" : String(merged.priceUsd), priceBdt: merged.isFree ? "" : String(merged.priceBdt), previewPages: String(merged.previewPages) });
+    }
+    if (!crudEnabled) {
+      setMeta((m) => ({ ...m, titleBn: merged.titleBn, descriptionBn: merged.descriptionBn }));
+      setCollections(merged.collections);
+      setBookStatus(merged.status);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pricingEnabled, crudEnabled, initial]);
+
+  // Collection names used by books whose collections only exist in this browser (unmigrated databases).
+  useEffect(() => {
+    setLocalCollections(Object.values(readAllExtras()).flatMap((x) => (Array.isArray(x?.collections) ? x.collections : [])));
+  }, []);
+
+  // Which bundles already list this book (bundles live in browser storage, so they load after mount).
+  useEffect(() => {
+    if (!initial || !bundlesReady || bundlesLoaded.current) return;
+    bundlesLoaded.current = true;
+    setBundleIds(new Set(bundles.filter((b) => b.bookIds.includes(initial.id)).map((b) => b.id)));
+  }, [initial, bundles, bundlesReady]);
+
   const preview = (file) => {
     const u = URL.createObjectURL(file);
     blobs.current.add(u);
@@ -155,6 +180,20 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
   const previewCount = Math.max(0, Math.floor(Number(pricing.previewPages)) || 0);
 
   const setField = (k) => (e) => setMeta((m) => ({ ...m, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+
+  const addCollection = (raw) => {
+    const name = raw.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!name) return;
+    setCollections((c) => (c.length >= 12 || c.some((x) => x.toLowerCase() === name.toLowerCase()) ? c : [...c, name]));
+    setCollectionInput("");
+  };
+  const toggleBundle = (id) =>
+    setBundleIds((s) => {
+      const next = new Set(s);
+      next.has(id) ? next.delete(id) : next.add(id);
+      return next;
+    });
+  const collectionSuggestions = [...new Set([...collectionOptions, ...localCollections])];
 
   // Switching templates keeps the pages. Right-hand images only exist in Open Spread, so leaving it asks first.
   const changeTemplate = (next) => {
@@ -300,14 +339,18 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
     },
   });
 
-  const save = async (e) => {
-    e.preventDefault();
+  // target: "draft" | "published" | "keep" (save changes without touching the current status).
+  const submit = async (target) => {
     setError("");
+    const nextStatus = target === "keep" ? status : target;
+    const publishing = nextStatus === "published";
 
     const title = meta.title.trim();
     const author = meta.author.trim();
-    const category = meta.category.trim();
-    if (!title || !author || !category) return setError("Title, author and category are required.");
+    const category = meta.category.trim() || CATEGORIES[0];
+    if (!title) return setError("A title is required.");
+    if (publishing && (!author || !meta.category.trim())) return setError("Title, author and category are required to publish. Save as Draft to finish later.");
+    if (publishing && pages.length === 0) return setError("Add at least one page before publishing. Save as Draft to finish later.");
     for (const [i, p] of pages.entries()) {
       if (!p.file && !p.url) return setError(`${unit} ${i + 1} needs ${isSpread ? "a left" : "an"} image.`);
       if (isSplit && !p.text.trim()) return setError(`Page ${i + 1} needs some story text.`);
@@ -324,6 +367,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       : { is_free: false, price_usd: priceUsd, price_bdt: Math.round(priceBdt), preview_pages: previewCount };
 
     setSaving(true);
+    setSavingAs(target);
     const supabase = createClient();
     const uploaded = [];
 
@@ -339,7 +383,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
     try {
       const newCount =
         pages.filter((p) => p.file).length + (isSpread ? pages.filter((p) => p.file2).length : 0) + (cover.file ? 1 : 0);
-      setStatus(newCount ? `Uploading ${newCount} image${newCount === 1 ? "" : "s"}…` : "Saving…");
+      setProgress(newCount ? `Uploading ${newCount} image${newCount === 1 ? "" : "s"}…` : "Saving…");
 
       // Cover, page images and right-hand images all upload in parallel; allSettled lets us
       // clean up the ones that did succeed if another fails.
@@ -355,7 +399,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       const pageUrls = urls.slice(1, 1 + pages.length);
       const secondUrls = isSpread ? urls.slice(1 + pages.length) : [];
 
-      setStatus("Saving…");
+      setProgress("Saving…");
       const { data: savedId, error: err } = await supabase.rpc("save_book", {
         p_book: {
           id: initial?.id ?? null,
@@ -367,7 +411,11 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
           cover_url: coverUrl || null,
           featured: meta.featured,
           template,
-          // Extra keys are ignored until the pricing migration has been run.
+          // Extra keys are ignored until the migrations in supabase/migrations have been run.
+          title_bn: meta.titleBn.trim() || null,
+          description_bn: meta.descriptionBn.trim() || null,
+          status: nextStatus,
+          collections,
           ...priceFields,
         },
         p_pages: pages.map((p, i) => ({
@@ -378,7 +426,25 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       });
       if (err) throw new Error(err.message);
       if (!pricingEnabled && savedId) {
-        writeMirror(savedId, { isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages });
+        writePricing(savedId, { isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages });
+      }
+      if (!crudEnabled && savedId) {
+        writeExtras(savedId, { status: nextStatus, titleBn: meta.titleBn.trim(), descriptionBn: meta.descriptionBn.trim(), collections });
+      }
+
+      // Bundle membership (bundles are kept in browser storage for now).
+      if (savedId) {
+        const summary = { id: savedId, title, image: coverUrl || PLACEHOLDER_COVER, category, isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages, description: "" };
+        for (const b of bundles) {
+          const has = b.bookIds.includes(savedId);
+          const want = bundleIds.has(b.id);
+          if (!has && !want) continue;
+          saveBundle({
+            ...b,
+            bookIds: want ? (has ? b.bookIds : [...b.bookIds, savedId]) : b.bookIds.filter((x) => x !== savedId),
+            bookSnapshots: { ...b.bookSnapshots, [savedId]: summary },
+          });
+        }
       }
 
       // Saved. Delete images this edit no longer uses (best effort).
@@ -397,8 +463,44 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       if (uploaded.length) await supabase.storage.from(MEDIA_BUCKET).remove(uploaded);
       setError(err.message || "Something went wrong. Nothing was saved.");
       setSaving(false);
-      setStatus("");
+      setSavingAs("");
+      setProgress("");
     }
+  };
+
+  // ----- Edit-page actions (the same helpers /admin/books uses) -----
+  const runAction = async (fn) => {
+    setActionBusy(true);
+    setActionError("");
+    await fn();
+    setActionBusy(false);
+  };
+  const onDuplicate = () =>
+    runAction(async () => {
+      const res = await duplicateBook(createClient(), initial.id, support);
+      if (res.error) return setActionError(res.error);
+      router.push(`/admin/books/${res.id}/edit`);
+      router.refresh();
+    });
+  const onToggleArchive = () =>
+    runAction(async () => {
+      const next = status === "archived" ? "published" : "archived";
+      const err = await setStatus(createClient(), [initial.id], next, support);
+      if (err) return setActionError(err);
+      setBookStatus(next);
+      router.refresh();
+    });
+  const onDelete = async () => {
+    setActionBusy(true);
+    setActionError("");
+    const err = await deleteBooks(createClient(), [initial.id]);
+    if (err) {
+      setActionBusy(false);
+      return setActionError(err);
+    }
+    for (const b of bundles) if (b.bookIds.includes(initial.id)) saveBundle({ ...b, bookIds: b.bookIds.filter((x) => x !== initial.id) });
+    router.push("/admin/books");
+    router.refresh();
   };
 
   // Paid books: the first `previewCount` pages are the free preview, the rest sit behind the paywall.
@@ -420,11 +522,36 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
   );
 
   return (
-    <form onSubmit={save} className="space-y-8">
+    <form onSubmit={(e) => e.preventDefault()} className="space-y-8" noValidate>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-3xl font-bold">{editing ? "Edit book" : "New book"}</h1>
+        <h1 className="flex flex-wrap items-center gap-3 text-3xl font-bold">
+          {editing ? "Edit book" : "New book"}
+          {editing && (
+            <span className={`rounded-full px-3 py-1 text-xs font-bold ${status === "published" ? "bg-[#06D6A0]/20 text-[#1f6b55]" : status === "draft" ? "bg-[#FFD166]/50" : "bg-[#9CA3AF]/25 text-[#3D2C2E]/70"}`}>{STATUS_LABELS[status]}</span>
+          )}
+        </h1>
         <Link href="/admin/books" className="text-sm font-semibold text-primary-accent hover:underline">← Back to books</Link>
       </div>
+
+      {editing && (
+        <div className="space-y-2">
+          <div role="group" aria-label="Book actions" className="flex flex-wrap gap-2">
+            <a href={`/books/${initial.id}/read`} target="_blank" rel="noopener" className={smallButton}><ExternalLink size={16} aria-hidden="true" /> View in Reader</a>
+            <button type="button" className={smallButton} disabled={actionBusy || saving} onClick={onDuplicate}><Copy size={16} aria-hidden="true" /> Duplicate Book</button>
+            <button type="button" className={smallButton} disabled={actionBusy || saving} onClick={onToggleArchive}>
+              {status === "archived" ? <ArchiveRestore size={16} aria-hidden="true" /> : <Archive size={16} aria-hidden="true" />} {status === "archived" ? "Restore" : "Archive"}
+            </button>
+            <button type="button" className={`${smallButton} text-red-600`} disabled={actionBusy || saving} onClick={() => (setActionError(""), setConfirm("delete"))}><Trash2 size={16} aria-hidden="true" /> Delete Book</button>
+          </div>
+          {actionError && !confirm && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{actionError}</p>}
+        </div>
+      )}
+
+      {!crudEnabled && (
+        <p role="note" className="rounded-xl bg-[#FFD166]/30 p-3 text-sm font-semibold">
+          Status, Bengali text and collections aren&apos;t in the database yet, so they&apos;re only remembered in this browser (drafts stay visible on the public site). Run <code>supabase/migrations/add_book_crud_fields.sql</code> to make them live.
+        </p>
+      )}
 
       <fieldset disabled={saving} className="grid gap-6 rounded-2xl bg-white p-6 shadow md:grid-cols-[1fr_240px]">
         <legend className="sr-only">Book details</legend>
@@ -439,14 +566,17 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
         </div>
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="text-sm font-semibold sm:col-span-2">Title
-            <input className={input} value={meta.title} onChange={setField("title")} required />
+          <label className="text-sm font-semibold">Title (English)
+            <input className={input} value={meta.title} onChange={setField("title")} aria-required="true" />
+          </label>
+          <label className="text-sm font-semibold">Title (বাংলা)
+            <input className={input} value={meta.titleBn} onChange={setField("titleBn")} lang="bn" />
           </label>
           <label className="text-sm font-semibold">Author
-            <input className={input} value={meta.author} onChange={setField("author")} required />
+            <input className={input} value={meta.author} onChange={setField("author")} aria-required="true" />
           </label>
           <label className="text-sm font-semibold">Category
-            <input className={input} list="categories" value={meta.category} onChange={setField("category")} required />
+            <input className={input} list="categories" value={meta.category} onChange={setField("category")} aria-required="true" />
             <datalist id="categories">{CATEGORIES.map((c) => <option key={c} value={c} />)}</datalist>
           </label>
           <label className="text-sm font-semibold">Age level
@@ -458,14 +588,73 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
             <input type="checkbox" checked={meta.featured} onChange={setField("featured")} className="h-5 w-5 accent-primary-accent" />
             Featured on the home page
           </label>
-          <label className="text-sm font-semibold sm:col-span-2">Description
+          <label className="text-sm font-semibold sm:col-span-2">Description (English)
             <textarea className={input} rows={4} value={meta.description} onChange={setField("description")} />
           </label>
+          <label className="text-sm font-semibold sm:col-span-2">Description (বাংলা)
+            <textarea className={input} rows={4} value={meta.descriptionBn} onChange={setField("descriptionBn")} lang="bn" />
+          </label>
+
+          <div className="sm:col-span-2">
+            <label htmlFor="collection-input" className="text-sm font-semibold">Collections</label>
+            <div className="mt-1 flex flex-wrap items-center gap-2 rounded-xl border border-muted-gray/50 bg-white px-2 py-2">
+              {collections.map((c) => (
+                <span key={c} className="inline-flex items-center gap-1 rounded-full bg-[#FFD166]/40 py-0.5 pl-3 pr-1 text-sm font-semibold">
+                  {c}
+                  <button type="button" aria-label={`Remove collection ${c}`} onClick={() => setCollections((l) => l.filter((x) => x !== c))} className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-[#3D2C2E]/10">
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+              <input
+                id="collection-input"
+                list="collection-suggestions"
+                value={collectionInput}
+                placeholder={collections.length ? "Add another…" : "Type a name, press Enter (e.g. Bedtime Favorites)"}
+                onChange={(e) => (e.target.value.endsWith(",") ? addCollection(e.target.value.slice(0, -1)) : setCollectionInput(e.target.value))}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") (e.preventDefault(), addCollection(collectionInput));
+                  else if (e.key === "Backspace" && !collectionInput && collections.length) setCollections((l) => l.slice(0, -1));
+                }}
+                onBlur={() => addCollection(collectionInput)}
+                className="min-w-[10rem] flex-1 bg-transparent px-1 py-1 text-sm font-normal focus:outline-none"
+              />
+              <datalist id="collection-suggestions">{collectionSuggestions.filter((c) => !collections.includes(c)).map((c) => <option key={c} value={c} />)}</datalist>
+            </div>
+          </div>
+
+          <div className="sm:col-span-2">
+            <p id="bundles-label" className="text-sm font-semibold">Bundles</p>
+            {bundles.length === 0 ? (
+              <p className="mt-1 text-sm text-text-dark/60">No bundles yet. <Link href="/admin/bundles/new" className="font-semibold text-primary-accent hover:underline">Create one</Link> to group stories.</p>
+            ) : (
+              <div role="group" aria-labelledby="bundles-label" className="mt-1 flex flex-wrap gap-2">
+                {bundles.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    aria-pressed={bundleIds.has(b.id)}
+                    onClick={() => toggleBundle(b.id)}
+                    className={`rounded-full border px-3 py-1 text-sm font-semibold ${bundleIds.has(b.id) ? "border-[#FF6B6B] bg-[#FF6B6B]/12 text-[#E05252]" : "border-muted-gray/50 bg-white hover:border-primary-accent"}`}
+                  >
+                    {bundleIds.has(b.id) ? "✓ " : "+ "}{b.title}{b.status === "draft" ? " (draft)" : ""}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <div>
-          <p className="text-sm font-semibold">Cover image</p>
-          <label {...dropHandlers(chooseCover)} className="mt-1 flex aspect-[3/4] cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border-2 border-dashed border-muted-gray bg-primary-bg text-center text-sm hover:border-primary-accent">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-semibold">Cover image</p>
+            <div role="group" aria-label="Cover preview ratio" className="inline-flex rounded-full border border-muted-gray/50 bg-white p-0.5 text-xs font-bold">
+              {[["3/4", "3:4"], ["4/5", "4:5"]].map(([v, text]) => (
+                <button key={v} type="button" aria-pressed={coverRatio === v} onClick={() => setCoverRatio(v)} className={`rounded-full px-2.5 py-1 ${coverRatio === v ? "bg-primary-accent text-white" : "hover:bg-[#FFD166]/20"}`}>{text}</button>
+              ))}
+            </div>
+          </div>
+          <label {...dropHandlers(chooseCover)} style={{ aspectRatio: coverRatio }} className="mt-1 flex cursor-pointer flex-col items-center justify-center gap-2 overflow-hidden rounded-xl border-2 border-dashed border-muted-gray bg-primary-bg text-center text-sm hover:border-primary-accent">
             {cover.preview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={cover.preview} alt="Cover preview" className="h-full w-full object-cover" />
@@ -660,14 +849,40 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
         </ol>
       </section>
 
-      {error && <p role="alert" className="rounded-xl bg-red-50 p-4 font-semibold text-red-700">{error}</p>}
-
-      <div className="flex flex-wrap items-center gap-4">
-        <button type="submit" disabled={saving} className="rounded-full bg-primary-accent px-8 py-3 font-semibold text-white hover:bg-primary-accent-hover disabled:opacity-60">
-          {saving ? status || "Saving…" : editing ? "Save changes" : "Publish book"}
-        </button>
-        <Link href="/admin/books" className="font-semibold hover:underline">Cancel</Link>
+      <div className="sticky bottom-0 z-10 -mx-4 space-y-2 border-t border-[#3D2C2E]/10 bg-[#FFF8F0]/90 px-4 py-3 backdrop-blur-md md:-mx-6 md:px-6">
+        {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{error}</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          {editing && (
+            <button type="button" disabled={saving} onClick={() => submit("keep")} className="rounded-full bg-primary-accent px-7 py-2.5 font-semibold text-white hover:bg-primary-accent-hover disabled:opacity-60">
+              {saving && savingAs === "keep" ? progress || "Saving…" : "Save Changes"}
+            </button>
+          )}
+          {(!editing || status !== "draft") && (
+            <button type="button" disabled={saving} onClick={() => submit("draft")} className={`rounded-full border border-primary-accent px-7 py-2.5 font-semibold text-primary-accent hover:bg-primary-accent/10 disabled:opacity-60`}>
+              {saving && savingAs === "draft" ? progress || "Saving…" : "Save as Draft"}
+            </button>
+          )}
+          {(!editing || status !== "published") && (
+            <button type="button" disabled={saving} onClick={() => submit("published")} className={editing ? "rounded-full border border-[#06D6A0] bg-[#06D6A0]/15 px-7 py-2.5 font-semibold hover:bg-[#06D6A0]/30 disabled:opacity-60" : "rounded-full bg-primary-accent px-7 py-2.5 font-semibold text-white hover:bg-primary-accent-hover disabled:opacity-60"}>
+              {saving && savingAs === "published" ? progress || "Saving…" : "Publish Book"}
+            </button>
+          )}
+          <Link href="/admin/books" className="font-semibold hover:underline">Cancel</Link>
+        </div>
       </div>
+
+      <ConfirmDialog
+        open={confirm === "delete"}
+        title={editing ? `Delete “${initial.title}”?` : ""}
+        confirmLabel="Delete Book"
+        danger
+        busy={actionBusy}
+        error={actionError}
+        onConfirm={onDelete}
+        onCancel={() => !actionBusy && setConfirm(null)}
+      >
+        This permanently deletes the book, all of its pages and their uploaded images, and removes it from any bundle. This can&apos;t be undone.
+      </ConfirmDialog>
     </form>
   );
 }

@@ -1,12 +1,12 @@
 import { notFound } from "next/navigation";
 import BookBuilder from "@/components/admin/BookBuilder";
-import { getBookWithPages, hasPricingColumns } from "@/lib/books";
+import { getBookSchemaSupport, getBookWithPages } from "@/lib/books";
 
 export const metadata = { title: "Edit book" };
 
 export default async function EditBookPage({ params }) {
   const { id } = await params;
-  const book = await getBookWithPages(id);
+  const [book, schema] = await Promise.all([getBookWithPages(id), getBookSchemaSupport()]);
   if (!book) notFound();
-  return <BookBuilder key={book.id} initial={book} pricingEnabled={await hasPricingColumns()} />;
+  return <BookBuilder key={book.id} initial={book} pricingEnabled={schema.pricing} crudEnabled={schema.crud} collectionOptions={schema.collections} />;
 }
