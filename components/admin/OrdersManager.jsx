@@ -26,7 +26,7 @@ const inUsd = (o) => (o.currency === "BDT" ? o.amount / BDT_PER_USD : o.amount);
 const field = "h-10 rounded-full border border-[#3D2C2E]/15 bg-white px-3 text-sm focus:border-[#FF6B6B] focus:outline-none focus:ring-2 focus:ring-[#FF6B6B]/20";
 
 /** Orders list for /admin/orders. Rows come from the mock store, which "Simulate Purchase" in the checkout preview adds to. */
-export default function OrdersManager() {
+export default function OrdersManager({ initialOrder = null }) {
   const { orders } = useMonetization();
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
@@ -34,7 +34,7 @@ export default function OrdersManager() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [sort, setSort] = useState("newest");
-  const [openId, setOpenId] = useState(null);
+  const [openId, setOpenId] = useState(initialOrder);
 
   const counts = useMemo(() => Object.fromEntries(TABS.map(([k]) => [k, k === "all" ? orders.length : orders.filter((o) => o.status === k).length])), [orders]);
 
