@@ -28,7 +28,7 @@ export default async function sitemap() {
 
   return [
     ...entries,
-    ...data.filter((b) => !b.status || b.status === "published").map((b) => ({
+    ...data.filter((b) => !b.status || b.status === "published" || b.status === "active").map((b) => ({
       url: `${SITE_URL}/books/${b.id}`,
       lastModified: b.created_at ? new Date(b.created_at) : undefined,
       changeFrequency: "weekly",
