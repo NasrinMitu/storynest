@@ -6,7 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, X } from "lucide-react";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
-import { getBundleBooks, getBundleForBook, getBundleStats } from "@/lib/mock-store";
+import { gatewayFor, getBundleBooks, getBundleForBook, getBundleStats } from "@/lib/mock-store";
 import { createClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { fmt, label, localizeNumber } from "@/lib/monetization-labels";
@@ -133,14 +133,17 @@ function UnlockDialog({ request, onClose }) {
     if (mode === "book") unlockBook(book.id);
     else unlockBundle(bundle.id);
     addOrder({
-      userEmail,
+      customerEmail: userEmail,
       itemType: mode,
       itemId: String(item.id),
       itemTitle,
-      gateway,
+      unlockedItems: mode === "book" ? [{ id: book.id, title: book.title }] : getBundleBooks(bundle).map((b) => ({ id: b.id, title: b.title })),
+      gateway: gatewayFor(gateway, currency), // the processor behind what the buyer picked
+      paymentMethod: gateway,
       currency,
       amount,
       status: "paid",
+      accessGranted: true,
     });
     setDone(true);
   };

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { SHOW_MOCK_CATALOG, getBookMonetization, mockBundles, mockOrders } from "@/lib/mock-store";
+import { SHOW_MOCK_CATALOG, getBookMonetization, mockBundles, mockOrders, normalizeOrder } from "@/lib/mock-store";
 
 const PURCHASES_KEY = "storynest-mock-purchases";
 const BUNDLES_KEY = "storynest-mock-bundles";
@@ -39,6 +39,7 @@ export function MonetizationProvider({ children }) {
   const [customBundles, setCustomBundles] = useState([]);
   const [deletedBundleIds, setDeletedBundleIds] = useState([]);
   const [newOrders, setNewOrders] = useState([]);
+  const [orderPatches, setOrderPatches] = useState({}); // admin changes to an order: { [id]: { status, accessGranted } }
   const [ready, setReady] = useState(false);
   const [unlockRequest, setUnlockRequest] = useState(null);
   const openUnlock = useCallback((request) => setUnlockRequest(request), []);
@@ -53,7 +54,9 @@ export function MonetizationProvider({ children }) {
       const b = read(BUNDLES_KEY, {});
       setCustomBundles(list(b.custom));
       setDeletedBundleIds(list(b.deleted));
-      setNewOrders(list(read(ORDERS_KEY, {}).orders));
+      const o = read(ORDERS_KEY, {});
+      setNewOrders(list(o.orders).map(normalizeOrder));
+      setOrderPatches(o.patches && typeof o.patches === "object" && !Array.isArray(o.patches) ? o.patches : {});
     };
     load();
     setReady(true);
@@ -72,8 +75,8 @@ export function MonetizationProvider({ children }) {
     if (ready) write(BUNDLES_KEY, { custom: customBundles, deleted: deletedBundleIds });
   }, [ready, customBundles, deletedBundleIds]);
   useEffect(() => {
-    if (ready) write(ORDERS_KEY, { orders: newOrders });
-  }, [ready, newOrders]);
+    if (ready) write(ORDERS_KEY, { orders: newOrders, patches: orderPatches });
+  }, [ready, newOrders, orderPatches]);
 
   // Seed bundles (when the mock catalog is visible) with admin edits and deletions applied, then bundles created in /admin.
   const bundles = useMemo(() => {
@@ -88,8 +91,11 @@ export function MonetizationProvider({ children }) {
   const publishedBundles = useMemo(() => bundles.filter((b) => b.status !== "draft"), [bundles]);
 
   const orders = useMemo(
-    () => [...(SHOW_MOCK_CATALOG ? mockOrders : []), ...newOrders].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
-    [newOrders],
+    () =>
+      [...(SHOW_MOCK_CATALOG ? mockOrders : []), ...newOrders]
+        .map((o) => ({ ...o, ...orderPatches[o.id] }))
+        .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)),
+    [newOrders, orderPatches],
   );
 
   // Free, unlocked on its own, or part of an unlocked bundle. Accepts a book id, or a book object that has monetization fields.
@@ -102,6 +108,12 @@ export function MonetizationProvider({ children }) {
     },
     [unlockedBookIds, unlockedBundleIds, bundles],
   );
+
+  // Unlocks or locks what an order bought: the book itself, or the whole bundle.
+  const syncAccess = useCallback((order, granted) => {
+    if (order.itemType === "bundle") setBundles((l) => (granted ? add(l, order.itemId) : remove(l, order.itemId)));
+    else setBooks((l) => (granted ? add(l, Number(order.itemId)) : remove(l, Number(order.itemId))));
+  }, []);
 
   const value = useMemo(
     () => ({
@@ -133,12 +145,23 @@ export function MonetizationProvider({ children }) {
         setDeletedBundleIds((l) => add(l, id));
       },
 
-      // Orders (newest first).
+      // Orders (newest first). New orders get the next SN-#### number and a transaction id.
       orders,
       addOrder: (order) => {
-        const created = { id: `ord-${Date.now()}`, createdAt: new Date().toISOString(), status: "paid", ...order };
+        const last = orders.reduce((n, o) => Math.max(n, Number(/(\d+)$/.exec(o.id)?.[1]) || 0), 1000);
+        const txn = Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+        const created = { id: `SN-${last + 1}`, transactionId: `TXN-${txn}`, createdAt: new Date().toISOString(), status: "paid", accessGranted: true, unlockedItems: [], ...order };
         setNewOrders((l) => [...l, created]);
         return created;
+      },
+      // Admin actions. Access is the same unlock state readers see (this browser's mock purchases).
+      setOrderAccess: (order, granted) => {
+        setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], accessGranted: granted } }));
+        syncAccess(order, granted);
+      },
+      refundOrder: (order) => {
+        setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], status: "refunded", accessGranted: false } }));
+        syncAccess(order, false);
       },
 
       // The checkout preview. openUnlock({ book: { id, title, priceUsd, priceBdt } }) or openUnlock({ bundleId }).
@@ -146,7 +169,7 @@ export function MonetizationProvider({ children }) {
       openUnlock,
       closeUnlock,
     }),
-    [ready, unlockedBookIds, unlockedBundleIds, isBookUnlocked, bundles, publishedBundles, orders, unlockRequest, openUnlock, closeUnlock],
+    [ready, unlockedBookIds, unlockedBundleIds, isBookUnlocked, bundles, publishedBundles, orders, syncAccess, unlockRequest, openUnlock, closeUnlock],
   );
 
   return <MonetizationContext.Provider value={value}>{children}</MonetizationContext.Provider>;

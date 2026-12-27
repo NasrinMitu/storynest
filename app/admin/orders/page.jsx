@@ -1,7 +1,7 @@
-import OrdersTable from "@/components/admin/OrdersTable";
+import OrdersManager from "@/components/admin/OrdersManager";
 
 export const metadata = { title: "Orders" };
 
 export default function AdminOrdersPage() {
-  return <OrdersTable />;
+  return <OrdersManager />;
 }
