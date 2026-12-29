@@ -31,10 +31,10 @@ function Kpi({ label, icon: Icon, tint, href, children, sub }) {
   return href ? <Link href={href} className={cls}>{body}</Link> : <div className={cls}>{body}</div>;
 }
 
-/** Control-center summary for /admin. Orders and bundles come from the browser-side mock store, books from the database. */
-export default function AdminOverview({ books }) {
+/** Control-center summary for /admin. Books, orders and bundles all come from the database. */
+export default function AdminOverview({ books, orders = [] }) {
   const router = useRouter();
-  const { orders, bundles } = useMonetization();
+  const { bundles } = useMonetization();
   const stats = useMemo(() => {
     const all = [...books, ...(SHOW_MOCK_CATALOG ? mockBooks.map((b) => ({ ...b, status: b.status ?? "published" })) : [])];
     const published = all.filter((b) => b.status === "published");

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { Check, X } from "lucide-react";
+import { X } from "lucide-react";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
 import { getBundleBooks, getBundleForBook, getBundleStats } from "@/lib/mock-store";
@@ -11,8 +12,6 @@ import { fmt, label, localizeNumber } from "@/lib/monetization-labels";
 
 const GATEWAYS = { BDT: ["bkash", "nagad", "card"], USD: ["card"] };
 const gatewayText = (lang, g) => (g === "bkash" ? "bKash" : g === "nagad" ? "Nagad" : label(lang, "card"));
-const CONFETTI = ["#FF6B6B", "#FFD166", "#06D6A0", "#FFF8F0", "#E05252"];
-
 function Pill({ active, onClick, children }) {
   return (
     <button
@@ -28,34 +27,17 @@ function Pill({ active, onClick, children }) {
   );
 }
 
-function Confetti() {
-  const pieces = useMemo(() => Array.from({ length: 26 }, (_, i) => ({ i, x: (i * 37) % 100, delay: (i % 7) * 0.05, size: 6 + (i % 4) * 2, color: CONFETTI[i % CONFETTI.length], rot: (i * 53) % 360 })), []);
-  return (
-    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden">
-      {pieces.map((p) => (
-        <motion.span
-          key={p.i}
-          className="absolute top-0 rounded-sm"
-          style={{ left: `${p.x}%`, width: p.size, height: p.size * 1.6, background: p.color }}
-          initial={{ y: -20, opacity: 1, rotate: 0 }}
-          animate={{ y: 360, opacity: 0, rotate: p.rot + 360 }}
-          transition={{ duration: 1.6, delay: p.delay, ease: "easeIn" }}
-        />
-      ))}
-    </div>
-  );
-}
-
 /** The dialog itself. Mounted only while a request is open, so state resets every time. */
 function UnlockDialog({ request, onClose }) {
   const { lang } = useLanguage();
   const reduceMotion = useReducedMotion();
-  const { publishedBundles, bundles } = useMonetization();
+  const { publishedBundles, bundles, signedIn } = useMonetization();
+  const pathname = usePathname();
   const dialogRef = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
-  const [done, setDone] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   const book = request.book ?? null;
   const bundle = request.bundleId ? bundles.find((b) => b.id === request.bundleId) : getBundleForBook(book.id, publishedBundles);
@@ -74,10 +56,6 @@ function UnlockDialog({ request, onClose }) {
   const itemTitle = mode === "book" ? book?.title : bundle?.title;
   const amount = currency === "BDT" ? item.priceBdt : item.priceUsd;
   const priceText = currency === "BDT" ? `৳${localizeNumber(Math.round(amount), lang)}` : `$${Number(amount).toFixed(2)}`;
-  const readHref = mode === "book" ? `/books/${book.id}/read` : (() => {
-    const first = getBundleBooks(bundle).find((b) => !b.isFree) ?? getBundleBooks(bundle)[0];
-    return first ? `/books/${first.id}/read` : "/library";
-  })();
 
   // Escape closes. Arrow keys are swallowed so the reader underneath doesn't turn pages. Focus stays inside the dialog.
   useEffect(() => {
@@ -114,17 +92,29 @@ function UnlockDialog({ request, onClose }) {
     };
   }, []);
 
-  // After the purchase, move focus to "Start Reading".
-  useEffect(() => {
-    if (done) dialogRef.current?.querySelector("[data-autofocus]")?.focus();
-  }, [done]);
+  // Where "Sign In to Continue" returns to.
+  const here = `${pathname}${window.location.search}`; // this dialog only ever mounts in the browser, after a click
 
-  // Phase 5 plugs the real gateway in here: create a pending order on the server for { itemType: mode, itemId: item.id, currency, gateway },
-  // send the buyer to the processor, and let the webhook mark the order paid. Access is never granted from the browser.
-  const startCheckout = () => setNotice(label(lang, "checkoutSoon"));
-  // Phase 5: call this after the server confirms the order is paid (then router.refresh() so the library and paywalls update).
-  const showPurchased = () => setDone(true);
-  void showPurchased;
+  // Only the item id and the buyer's choices are sent. The server looks the price up itself and creates the order,
+  // and access is granted only by the payment webhook, never from this page.
+  const startCheckout = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ itemType: mode, itemId: item.id, currency, gateway: currency === "BDT" ? "sslcommerz" : "auto", method: gateway }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error(label(lang, "signInToBuy"));
+      if (!res.ok || !data.redirectUrl) throw new Error(data.error || label(lang, "checkoutError"));
+      window.location.assign(data.redirectUrl);
+    } catch (e) {
+      setError(e.message || label(lang, "checkoutError"));
+      setBusy(false);
+    }
+  };
 
   const closeOnly = (e) => e.stopPropagation();
 
@@ -156,30 +146,7 @@ function UnlockDialog({ request, onClose }) {
           <X size={18} aria-hidden="true" />
         </button>
 
-        {done ? (
-          <div className="relative flex flex-col items-center gap-4 px-2 py-6 text-center">
-            {!reduceMotion && <Confetti />}
-            <motion.span
-              initial={{ scale: reduceMotion ? 1 : 0.3, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ type: "spring", stiffness: 300, damping: 18 }}
-              className="flex h-20 w-20 items-center justify-center rounded-full bg-[#06D6A0] text-white"
-            >
-              <Check size={44} strokeWidth={3} aria-hidden="true" />
-            </motion.span>
-            <h2 id="unlock-title" role="status" className="text-2xl font-extrabold">{label(lang, mode === "book" ? "purchaseDone" : "purchaseDoneBundle")}</h2>
-            <p className="font-semibold">{itemTitle}</p>
-            <div className="flex w-full flex-col gap-3 pt-2">
-              <Link data-autofocus href={readHref} onClick={onClose} className="rounded-full bg-[#FF6B6B] px-6 py-3 font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">
-                {label(lang, "startReading")}
-              </Link>
-              <Link href="/library" onClick={onClose} className="rounded-full border-2 border-[#FFD166] bg-[#FFD166]/20 px-6 py-2.5 font-bold leading-normal transition-colors hover:bg-[#FFD166]/40">
-                {label(lang, "goToLibrary")}
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <div className="space-y-5">
+        <div className="space-y-5">
             <div className="pr-10">
               <h2 id="unlock-title" className="text-2xl font-extrabold leading-snug">{label(lang, mode === "book" ? "checkoutBook" : "checkoutBundle")}</h2>
               <p className="mt-1 font-semibold">{itemTitle}</p>
@@ -220,14 +187,17 @@ function UnlockDialog({ request, onClose }) {
               </div>
             </div>
 
-            <p className="rounded-xl bg-[#FFD166]/25 px-3 py-2 text-sm font-semibold">{label(lang, "previewCheckoutNote")}</p>
-
-            {notice && <p role="status" className="rounded-xl bg-[#FF6B6B]/10 px-3 py-2 text-sm font-semibold">{notice}</p>}
-            <button type="button" onClick={startCheckout} className="w-full rounded-full bg-[#FF6B6B] px-6 py-3.5 text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">
-              {fmt(lang, "simulatePurchase", { price: priceText })}
-            </button>
-          </div>
-        )}
+            {error && <p role="alert" className="rounded-xl bg-[#FF6B6B]/10 px-3 py-2 text-sm font-semibold">{error}</p>}
+            {signedIn ? (
+              <button type="button" disabled={busy} onClick={startCheckout} className="w-full rounded-full bg-[#FF6B6B] px-6 py-3.5 text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252] disabled:opacity-60">
+                {busy ? label(lang, "checkoutRedirecting") : fmt(lang, "simulatePurchase", { price: priceText })}
+              </button>
+            ) : (
+              <Link href={`/sign-in?next=${encodeURIComponent(here)}`} onClick={onClose} className="block w-full rounded-full bg-[#FF6B6B] px-6 py-3.5 text-center text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">
+                {label(lang, "signInToContinue")}
+              </Link>
+            )}
+        </div>
       </motion.div>
     </motion.div>
   );

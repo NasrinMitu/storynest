@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, Copy, X } from "lucide-react";
-import { useMonetization } from "@/context/MonetizationContext";
+import { useRouter } from "next/navigation";
+import { markOrderRefunded, setOrderAccess } from "@/app/admin/_actions/orders";
 import { formatAmount } from "@/lib/mock-store";
 import { StatusPill, dateTime } from "./order-ui";
 
@@ -19,7 +20,9 @@ function Row({ label, children }) {
 }
 
 function Panel({ order, onClose }) {
-  const { bundles, setOrderAccess, refundOrder } = useMonetization();
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [confirmRefund, setConfirmRefund] = useState(false);
   const panelRef = useRef(null);
@@ -72,12 +75,18 @@ function Panel({ order, onClose }) {
     setCopied(true);
   };
 
-  // What this order unlocks: the saved list, or (older orders) the bundle's current books.
-  const items = order.unlockedItems?.length
-    ? order.unlockedItems
-    : order.itemType === "bundle"
-      ? (bundles.find((b) => b.id === order.itemId)?.bookIds ?? []).map((id) => ({ id, title: `Book #${id}` }))
-      : [{ id: order.itemId, title: order.itemTitle }];
+  const items = order.unlockedItems ?? [];
+
+  // Runs a guarded server action, then reloads the list so the drawer shows the saved state.
+  const run = async (action) => {
+    setBusy(true);
+    setError("");
+    const res = await action();
+    setBusy(false);
+    if (res?.error) return setError(res.error);
+    setConfirmRefund(false);
+    router.refresh();
+  };
 
   const refunded = order.status === "refunded";
 
@@ -112,14 +121,14 @@ function Panel({ order, onClose }) {
           <Row label="Gateway">{order.gateway}</Row>
           <Row label="Transaction ID">
             <span className="flex items-center gap-2">
-              <code className="rounded bg-white px-2 py-1 font-mono text-xs">{order.transactionId}</code>
-              <button type="button" onClick={copy} aria-label="Copy transaction ID" className="flex h-8 w-8 items-center justify-center rounded-full border border-[#3D2C2E]/15 bg-white hover:bg-[#FFD166]/25">
+              <code className="rounded bg-white px-2 py-1 font-mono text-xs">{order.transactionId || "—"}</code>
+              <button type="button" disabled={!order.transactionId} onClick={copy} aria-label="Copy transaction ID" className="flex h-8 w-8 items-center justify-center rounded-full border border-[#3D2C2E]/15 bg-white hover:bg-[#FFD166]/25">
                 {copied ? <Check size={15} aria-hidden="true" className="text-[#06A07A]" /> : <Copy size={15} aria-hidden="true" />}
               </button>
               <span role="status" className="text-xs font-bold text-[#1f6b55]">{copied ? "Copied" : ""}</span>
             </span>
           </Row>
-          <Row label="Paid at">{dateTime(order.createdAt)}</Row>
+          <Row label="Created">{dateTime(order.createdAt)}</Row>
           <Row label="Total">{formatAmount(order.amount, order.currency)} <span className="text-[#3D2C2E]/60">{order.currency}</span></Row>
           <Row label="Access">
             <span className={`inline-block rounded-full px-2.5 py-1 text-xs font-bold ${order.accessGranted ? "bg-[#06D6A0]/20 text-[#1f6b55]" : "bg-[#9CA3AF]/25 text-[#4B5563]"}`}>{order.accessGranted ? "Active" : "Revoked"}</span>
@@ -137,26 +146,27 @@ function Panel({ order, onClose }) {
       </div>
 
       <footer className="space-y-3 border-t border-[#3D2C2E]/10 bg-[#FFF8F0] px-6 py-4">
+        {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{error}</p>}
         {confirmRefund ? (
           <div role="alertdialog" aria-label="Confirm refund" className="space-y-3 rounded-2xl bg-white p-4 text-sm">
             <p className="font-semibold">Mark {order.id} as refunded?</p>
-            <p className="text-[#3D2C2E]/70">The customer loses access to {items.length === 1 ? "this book" : `these ${items.length} books`} right away. This only updates the order here. Money isn&apos;t sent back by this preview.</p>
+            <p className="text-[#3D2C2E]/70">The customer loses access to {items.length === 1 ? "this book" : `these ${items.length} books`} right away. This only updates the order. Send the money back from your payment gateway.</p>
             <div className="flex gap-3">
               <button type="button" className={`${btn} border border-[#3D2C2E]/20 bg-white hover:bg-[#FFD166]/20`} onClick={() => setConfirmRefund(false)}>Cancel</button>
-              <button type="button" className={`${btn} bg-[#E05252] text-white hover:bg-[#c94545]`} onClick={() => (refundOrder(order), setConfirmRefund(false))}>Confirm refund</button>
+              <button type="button" className={`${btn} bg-[#E05252] text-white hover:bg-[#c94545]`} disabled={busy} onClick={() => run(() => markOrderRefunded(order.orderId))}>Confirm refund</button>
             </div>
           </div>
         ) : (
           <>
             <button
               type="button"
-              disabled={refunded}
-              onClick={() => setOrderAccess(order, !order.accessGranted)}
+              disabled={refunded || busy}
+              onClick={() => run(() => setOrderAccess(order.orderId, !order.accessGranted))}
               className={`${btn} ${order.accessGranted ? "border border-[#3D2C2E]/25 bg-white hover:bg-[#9CA3AF]/20" : "bg-[#06D6A0] text-[#3D2C2E] hover:bg-[#05bd8e]"}`}
             >
               {order.accessGranted ? "Revoke Access" : "Grant Access"}
             </button>
-            <button type="button" disabled={refunded} onClick={() => setConfirmRefund(true)} className={`${btn} border border-[#E05252]/40 bg-white text-[#E05252] hover:bg-[#FF6B6B]/10`}>
+            <button type="button" disabled={refunded || busy} onClick={() => setConfirmRefund(true)} className={`${btn} border border-[#E05252]/40 bg-white text-[#E05252] hover:bg-[#FF6B6B]/10`}>
               {refunded ? "Refunded" : "Mark Refunded"}
             </button>
             {refunded && <p className="text-center text-xs text-[#3D2C2E]/60">Refunded orders can&apos;t be granted access again.</p>}

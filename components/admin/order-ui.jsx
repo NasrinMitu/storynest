@@ -5,8 +5,7 @@ const TZ = "Asia/Dhaka"; // a fixed zone keeps server and browser output identic
 export const shortDate = (iso) => new Date(iso).toLocaleDateString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric" });
 export const dateTime = (iso) =>
   new Date(iso).toLocaleString("en-US", { timeZone: TZ, month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
-/** YYYY-MM-DD in the store's time zone, for the From / To filters. */
-export const dayKey = (iso) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(iso));
+export { dayKey } from "@/lib/orders-filter";
 
 export const STATUS = {
   paid: { text: "Paid", cls: "bg-[#06D6A0]/20 text-[#1f6b55]" },

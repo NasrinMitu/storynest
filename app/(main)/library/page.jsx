@@ -5,7 +5,8 @@ import { createClient } from "@/lib/supabase/server";
 
 export const metadata = { title: "My Library", robots: { index: false, follow: false } };
 
-export default async function LibraryPage() {
+export default async function LibraryPage({ searchParams }) {
+  const { checkout } = await searchParams; // set by /api/checkout/return and the sandbox
   let user = null;
   let supabase = null;
   if (isSupabaseConfigured) {
@@ -13,5 +14,5 @@ export default async function LibraryPage() {
     user = (await supabase.auth.getUser()).data.user;
   }
   const { signedIn, bundles, books } = await getLibrary(supabase, user);
-  return <LibraryView signedIn={signedIn} bundles={bundles} books={books} />;
+  return <LibraryView signedIn={signedIn} bundles={bundles} books={books} checkout={["success", "failed", "cancelled"].includes(checkout) ? checkout : null} />;
 }

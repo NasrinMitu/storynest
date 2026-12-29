@@ -11,7 +11,7 @@ import { useMonetization } from "@/context/MonetizationContext";
 import { label, localizeNumber } from "@/lib/monetization-labels";
 
 /** Everything the signed-in reader has paid for: bundles, and every book (bought alone or inside a bundle). Loaded from orders on the server. */
-export default function LibraryView({ signedIn, bundles, books }) {
+export default function LibraryView({ signedIn, bundles, books, checkout = null }) {
   const { lang } = useLanguage();
   const { openUnlock } = useMonetization();
   const [tab, setTab] = useState("bundles");
@@ -53,6 +53,10 @@ export default function LibraryView({ signedIn, bundles, books }) {
             );
           })}
         </div>
+
+        {checkout && (
+          <p role="status" className={`mb-6 rounded-2xl px-4 py-3 text-sm font-semibold ${checkout === "success" ? "bg-[#06D6A0]/20" : "bg-[#FFD166]/30"}`}>{label(lang, checkout === "success" ? "checkoutReturnSuccess" : "checkoutReturnFailed")}</p>
+        )}
 
         <div id="library-panel" role="tabpanel" aria-labelledby={`library-tab-${tab}`} className="min-h-48">
           {!signedIn ? (

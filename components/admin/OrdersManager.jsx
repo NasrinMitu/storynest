@@ -2,9 +2,8 @@
 
 import { useMemo, useState } from "react";
 import { Download, Eye } from "lucide-react";
-import { useMonetization } from "@/context/MonetizationContext";
 import { ORDER_GATEWAYS, formatAmount } from "@/lib/mock-store";
-import { downloadCsv, ordersToCsv } from "@/lib/orders-csv";
+import { filterOrders } from "@/lib/orders-filter";
 import OrderDrawer from "./OrderDrawer";
 import { StatusPill, dayKey, shortDate } from "./order-ui";
 
@@ -21,13 +20,10 @@ const SORTS = [
   ["high", "Amount: High to Low"],
   ["low", "Amount: Low to High"],
 ];
-const BDT_PER_USD = 120; // only used to order mixed-currency amounts when sorting
-const inUsd = (o) => (o.currency === "BDT" ? o.amount / BDT_PER_USD : o.amount);
 const field = "h-10 rounded-full border border-[#3D2C2E]/15 bg-white px-3 text-sm focus:border-[#FF6B6B] focus:outline-none focus:ring-2 focus:ring-[#FF6B6B]/20";
 
-/** Orders list for /admin/orders. Rows come from the mock store, which "Simulate Purchase" in the checkout preview adds to. */
-export default function OrdersManager({ initialOrder = null }) {
-  const { orders } = useMonetization();
+/** Orders list for /admin/orders. `orders` are the real rows from Supabase, loaded on the server. */
+export default function OrdersManager({ orders, loadError = "", initialOrder = null }) {
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
   const [gateway, setGateway] = useState("");
@@ -38,25 +34,7 @@ export default function OrdersManager({ initialOrder = null }) {
 
   const counts = useMemo(() => Object.fromEntries(TABS.map(([k]) => [k, k === "all" ? orders.length : orders.filter((o) => o.status === k).length])), [orders]);
 
-  const rows = useMemo(() => {
-    const term = q.trim().toLowerCase();
-    const list = orders.filter((o) => {
-      if (tab !== "all" && o.status !== tab) return false;
-      if (gateway && o.gateway !== gateway) return false;
-      if (term && ![o.customerEmail, o.id, o.transactionId].some((v) => v?.toLowerCase().includes(term))) return false;
-      const day = dayKey(o.createdAt);
-      if (from && day < from) return false;
-      if (to && day > to) return false;
-      return true;
-    });
-    const by = {
-      newest: (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
-      oldest: (a, b) => new Date(a.createdAt) - new Date(b.createdAt),
-      high: (a, b) => inUsd(b) - inUsd(a),
-      low: (a, b) => inUsd(a) - inUsd(b),
-    }[sort];
-    return list.sort(by);
-  }, [orders, tab, q, gateway, from, to, sort]);
+  const rows = useMemo(() => filterOrders(orders, { tab, q, gateway, from, to, sort }), [orders, tab, q, gateway, from, to, sort]);
 
   const filtered = tab !== "all" || q || gateway || from || to;
   const clear = () => {
@@ -77,16 +55,18 @@ export default function OrdersManager({ initialOrder = null }) {
             {filtered ? `${rows.length} of ${orders.length}` : orders.length}
           </span>
         </h1>
-        <button
-          type="button"
-          disabled={rows.length === 0}
-          onClick={() => downloadCsv("storynest-orders.csv", ordersToCsv(rows))}
-          className="inline-flex items-center gap-2 rounded-full border border-[#3D2C2E]/20 bg-white px-5 py-2.5 font-semibold hover:bg-[#FFD166]/20 disabled:cursor-not-allowed disabled:opacity-45"
+        {/* The server builds the file from the same filters, so the export always matches what is on screen. */}
+        <a
+          href={`/api/admin/orders/export?${new URLSearchParams(Object.entries({ tab, q, gateway, from, to, sort }).filter(([, v]) => v && v !== "all")).toString()}`}
+          download="storynest-orders.csv"
+          aria-disabled={rows.length === 0}
+          className={`inline-flex items-center gap-2 rounded-full border border-[#3D2C2E]/20 bg-white px-5 py-2.5 font-semibold hover:bg-[#FFD166]/20 ${rows.length === 0 ? "pointer-events-none opacity-45" : ""}`}
         >
           <Download size={18} aria-hidden="true" /> Export CSV
-        </button>
+        </a>
       </div>
-      <p className="mb-6 text-sm text-[#3D2C2E]/70">Preview data. Orders from “Simulate Purchase” are saved in this browser only; no real payments are taken.</p>
+      <p className="mb-6 text-sm text-[#3D2C2E]/70">Live orders from your store. Refunds here only update the order; send the money back from your payment gateway.</p>
+      {loadError && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{loadError}</p>}
 
       <div role="tablist" aria-label="Order status" className="no-scrollbar mb-4 flex gap-2 overflow-x-auto pb-1">
         {TABS.map(([key, text]) => (
