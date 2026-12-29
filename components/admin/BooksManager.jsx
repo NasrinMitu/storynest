@@ -8,10 +8,8 @@ import { AnimatePresence, motion } from "framer-motion";
 import { Archive, ArchiveRestore, Copy, Eye, MoreHorizontal, Pencil, Search, Star, Trash2, X } from "lucide-react";
 import { useMonetization } from "@/context/MonetizationContext";
 import { STATUS_LABELS } from "@/lib/book-model";
-import { applyMirror, readAllExtras, readAllPricing } from "@/lib/book-mirror";
-import { deleteBooks, duplicateBook, setFeatured, setStatus } from "@/lib/book-actions";
-import { AGE_LEVELS, CATEGORIES, PLACEHOLDER_COVER, TEMPLATES } from "@/lib/constants";
-import { createClient } from "@/lib/supabase/client";
+import { bulkUpdateBookStatus, deleteBook, duplicateBook, setBookFeatured } from "@/app/admin/_actions/books";
+import { AGE_LEVELS, PLACEHOLDER_COVER, TEMPLATES } from "@/lib/constants";
 import ConfirmDialog from "./ConfirmDialog";
 import TemplateCard, { TemplateBadge } from "./TemplateCard";
 
@@ -158,11 +156,11 @@ function RowMenu({ book, onDuplicate, onArchive, onDelete, busy }) {
   );
 }
 
-export default function BooksManager({ books, support, initialQuery = "", loadError = null }) {
+// categoryOptions: [{ name }], collectionOptions: [{ id, title }] come from the categories and collections tables.
+export default function BooksManager({ books, categoryOptions = [], collectionOptions = [], initialQuery = "", loadError = null }) {
   const router = useRouter();
-  const { bundles, saveBundle } = useMonetization();
+  const { bundles } = useMonetization();
   const [rows, setRows] = useState(books);
-  const [mirrors, setMirrors] = useState({ extras: {}, pricing: {} });
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState(initialQuery);
   const [filters, setFilters] = useState({ age: "", category: "", template: "", collection: "" });
@@ -174,12 +172,9 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
   const [notice, setNotice] = useState(null); // { type: "ok" | "error", text }
   const selectAllRef = useRef(null);
 
-  const reloadMirrors = useCallback(() => setMirrors({ extras: readAllExtras(), pricing: readAllPricing() }), []);
   useEffect(() => setRows(books), [books]);
-  // Read after mount so the server and client render the same HTML.
-  useEffect(reloadMirrors, [reloadMirrors, books]);
 
-  const view = useMemo(() => rows.map((b) => applyMirror(b, support, mirrors.pricing, mirrors.extras)), [rows, support, mirrors]);
+  const view = rows;
 
   const bundlesByBook = useMemo(() => {
     const map = new Map();
@@ -187,8 +182,8 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
     return map;
   }, [bundles]);
 
-  const categories = useMemo(() => [...new Set([...CATEGORIES, ...view.map((b) => b.category).filter(Boolean)])], [view]);
-  const collectionNames = useMemo(() => [...new Set(view.flatMap((b) => b.collections))].sort((a, b) => a.localeCompare(b)), [view]);
+  const categories = useMemo(() => [...new Set([...categoryOptions.map((c) => c.name), ...view.map((b) => b.category).filter(Boolean)])], [view]);
+  const collectionNames = useMemo(() => [...new Set([...collectionOptions.map((c) => c.title), ...view.flatMap((b) => b.collections)])].sort((a, b) => a.localeCompare(b)), [view]);
 
   const counts = useMemo(() => Object.fromEntries(TABS.map(([key, , fn]) => [key, view.filter(fn).length])), [view]);
 
@@ -244,16 +239,14 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
     });
 
   const say = (text, type = "ok") => setNotice({ text, type });
-  const supabase = () => createClient();
   const plural = (n) => `${n} book${n === 1 ? "" : "s"}`;
 
   const changeStatus = async (ids, status) => {
     setBusy(true);
-    const err = await setStatus(supabase(), ids, status, support);
+    const res = await bulkUpdateBookStatus(ids, status);
     setBusy(false);
-    if (err) return say(err, "error");
+    if (res.error) return say(res.error, "error");
     setRows((r) => r.map((b) => (ids.includes(b.id) ? { ...b, status } : b)));
-    reloadMirrors();
     setSelected(new Set());
     say(`${plural(ids.length)} moved to ${STATUS_LABELS[status]}.`);
     router.refresh();
@@ -262,10 +255,10 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
   const toggleFeatured = async (book) => {
     const next = !book.featured;
     setRows((r) => r.map((b) => (b.id === book.id ? { ...b, featured: next } : b)));
-    const err = await setFeatured(supabase(), [book.id], next);
-    if (err) {
+    const res = await setBookFeatured([book.id], next);
+    if (res.error) {
       setRows((r) => r.map((b) => (b.id === book.id ? { ...b, featured: !next } : b)));
-      return say(err, "error");
+      return say(res.error, "error");
     }
     router.refresh();
   };
@@ -273,7 +266,7 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
   const duplicate = async (book) => {
     setBusy(true);
     say(`Duplicating “${book.title}”…`);
-    const res = await duplicateBook(supabase(), book.id, support);
+    const res = await duplicateBook(book.id);
     setBusy(false);
     if (res.error) return say(res.error, "error");
     router.push(`/admin/books/${res.id}/edit`);
@@ -284,20 +277,16 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
     setBusy(true);
     setDialogError("");
     const ids = confirm.ids;
-    const err = await deleteBooks(supabase(), ids);
-    if (err) {
+    const res = await deleteBook(ids);
+    if (res.error) {
       setBusy(false);
-      return setDialogError(err);
+      return setDialogError(res.error);
     }
-    // Take the deleted books out of any bundle that listed them.
-    for (const bundle of bundles) {
-      if (bundle.bookIds.some((id) => ids.includes(id))) saveBundle({ ...bundle, bookIds: bundle.bookIds.filter((id) => !ids.includes(id)) });
-    }
+    // bundle_books rows for the deleted books are removed by the database (ON DELETE CASCADE).
     setBusy(false);
     setConfirm(null);
     setRows((r) => r.filter((b) => !ids.includes(b.id)));
     setSelected(new Set());
-    reloadMirrors();
     say(`Deleted ${plural(ids.length)}.`);
     router.refresh();
   };
@@ -335,12 +324,6 @@ export default function BooksManager({ books, support, initialQuery = "", loadEr
         </div>
       </section>
 
-      {!support.crud && (
-        <p role="note" className="mb-4 rounded-xl bg-[#FFD166]/30 p-3 text-sm font-semibold">
-          Status, Bengali text and collections aren&apos;t in the database yet, so they&apos;re only remembered in this browser and drafts are still visible on the public site.
-          Run <code>supabase/migrations/add_book_crud_fields.sql</code> to make them live.
-        </p>
-      )}
       {loadError && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-4 text-red-700">Couldn&apos;t load books: {loadError}</p>}
       <div aria-live="polite">
         {notice && (

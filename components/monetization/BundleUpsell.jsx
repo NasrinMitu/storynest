@@ -3,18 +3,17 @@
 import Link from "next/link";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
-import { formatPrice, getBundleForBook, getBookMonetization, getBundleStats } from "@/lib/mock-store";
+import { formatPrice, getBundleForBook, getBundleStats } from "@/lib/mock-store";
 import { fmt, label, localizeNumber } from "@/lib/monetization-labels";
 
 /** "Part of the … Bundle" card with a single-book vs bundle price comparison. Renders nothing if the book isn't in a bundle. */
-export default function BundleUpsell({ bookId }) {
+export default function BundleUpsell({ bookId, priceUsd, priceBdt }) {
   const { lang } = useLanguage();
   const { publishedBundles } = useMonetization();
   const bundle = getBundleForBook(bookId, publishedBundles);
   if (!bundle) return null;
 
   const stats = getBundleStats(bundle);
-  const { priceUsd, priceBdt } = getBookMonetization({ id: bookId });
   const n = (v) => localizeNumber(v, lang);
   const pct = n(stats.savingsPercent);
 

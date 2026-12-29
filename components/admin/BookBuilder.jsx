@@ -7,12 +7,12 @@ import { Archive, ArchiveRestore, ArrowDown, ArrowLeftRight, ArrowUp, Copy, Exte
 import { useMonetization } from "@/context/MonetizationContext";
 import { createClient } from "@/lib/supabase/client";
 import { MEDIA_BUCKET } from "@/lib/supabase/config";
-import { mediaPathFromUrl } from "@/lib/media";
-import { applyMirror, readAllExtras, readAllPricing, writeExtras, writePricing } from "@/lib/book-mirror";
-import { deleteBooks, duplicateBook, setStatus } from "@/lib/book-actions";
+import { extOf, pageBucket } from "@/lib/media-refs";
+import { bulkUpdateBookStatus, createBook, deleteBook, duplicateBook, updateBook } from "@/app/admin/_actions/books";
+import { setBookBundles } from "@/app/admin/_actions/bundles";
 import { STATUS_LABELS } from "@/lib/book-model";
 import { splitStory } from "@/lib/splitStory";
-import { AGE_LEVELS, CATEGORIES, DEFAULT_TEMPLATE, PLACEHOLDER_COVER, TEMPLATES } from "@/lib/constants";
+import { AGE_LEVELS, DEFAULT_TEMPLATE, PLACEHOLDER_COVER, TEMPLATES } from "@/lib/constants";
 import ConfirmDialog from "./ConfirmDialog";
 import TemplateCard from "./TemplateCard";
 
@@ -80,18 +80,18 @@ function AltText({ label, value, onChange }) {
   );
 }
 
-export default function BookBuilder({ initial, initialTemplate, pricingEnabled = false, crudEnabled = false, collectionOptions = [] }) {
+// categoryOptions: [{ name }] from the categories table. collectionOptions: [{ id, title }] from the collections table.
+export default function BookBuilder({ initial, initialTemplate, categoryOptions = [], collectionOptions = [] }) {
   const router = useRouter();
-  const { bundles, ready: bundlesReady, saveBundle } = useMonetization();
+  const { bundles } = useMonetization();
   const editing = Boolean(initial);
-  const support = { pricing: pricingEnabled, crud: crudEnabled };
 
   const [template, setTemplate] = useState(initial?.template ?? initialTemplate ?? DEFAULT_TEMPLATE);
   const [meta, setMeta] = useState({
     title: initial?.title ?? "",
     titleBn: initial?.titleBn ?? "",
     author: initial?.author ?? "",
-    category: initial?.category ?? CATEGORIES[0],
+    category: initial?.category ?? categoryOptions[0]?.name ?? "",
     ageLevel: initial?.ageLevel ?? 3,
     description: initial?.description ?? "",
     descriptionBn: initial?.descriptionBn ?? "",
@@ -100,20 +100,18 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
   const [cover, setCover] = useState({ file: null, url: initial?.coverUrl ?? null, preview: initial?.coverUrl ?? null });
   const [pages, setPages] = useState(() =>
     (initial?.pages ?? []).map((p) =>
-      blankPage({ text: p.text, url: p.illustration, preview: p.illustration, url2: p.secondary, preview2: p.secondary }),
+      // `url` is what gets saved (a public URL or a private "paid/…" path); `preview` is what the thumbnail shows (a signed URL for private pages).
+      blankPage({ text: p.text, url: p.illustrationRef ?? p.illustration, preview: p.illustration, url2: p.secondaryRef ?? p.secondary, preview2: p.secondary }),
     ),
   );
   const [pricing, setPricing] = useState({
     isFree: initial?.isFree ?? true,
-    priceUsd: initial && !initial.isFree ? String(initial.priceUsd) : "",
+    priceUsd: initial && !initial.isFree ? (initial.priceUsdCents / 100).toFixed(2) : "",
     priceBdt: initial && !initial.isFree ? String(initial.priceBdt) : "",
     previewPages: String(initial?.previewPages ?? 2),
   });
-  const [collections, setCollections] = useState(initial?.collections ?? []);
-  const [collectionInput, setCollectionInput] = useState("");
-  const [bundleIds, setBundleIds] = useState(() => new Set());
-  const bundlesLoaded = useRef(false);
-  const [localCollections, setLocalCollections] = useState([]);
+  const [collectionIds, setCollectionIds] = useState(initial?.collectionIds ?? []);
+  const [bundleIds, setBundleIds] = useState(() => new Set(initial ? bundles.filter((b) => b.bookIds.includes(initial.id)).map((b) => b.id) : []));
   const [coverRatio, setCoverRatio] = useState("3/4");
   const [status, setBookStatus] = useState(initial?.status ?? "draft");
   const [confirm, setConfirm] = useState(null); // "delete" | null
@@ -138,35 +136,6 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
     const set = blobs.current;
     return () => set.forEach((u) => URL.revokeObjectURL(u));
   }, []);
-  // Without the optional columns the database can't hold a price, status, Bengali text or collections,
-  // so an edit shows what this browser last saved.
-  useEffect(() => {
-    if (!initial || (pricingEnabled && crudEnabled)) return;
-    const merged = applyMirror(initial, support, readAllPricing(), readAllExtras());
-    if (merged === initial) return;
-    if (!pricingEnabled) {
-      setPricing({ isFree: merged.isFree, priceUsd: merged.isFree ? "" : String(merged.priceUsd), priceBdt: merged.isFree ? "" : String(merged.priceBdt), previewPages: String(merged.previewPages) });
-    }
-    if (!crudEnabled) {
-      setMeta((m) => ({ ...m, titleBn: merged.titleBn, descriptionBn: merged.descriptionBn }));
-      setCollections(merged.collections);
-      setBookStatus(merged.status);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pricingEnabled, crudEnabled, initial]);
-
-  // Collection names used by books whose collections only exist in this browser (unmigrated databases).
-  useEffect(() => {
-    setLocalCollections(Object.values(readAllExtras()).flatMap((x) => (Array.isArray(x?.collections) ? x.collections : [])));
-  }, []);
-
-  // Which bundles already list this book (bundles live in browser storage, so they load after mount).
-  useEffect(() => {
-    if (!initial || !bundlesReady || bundlesLoaded.current) return;
-    bundlesLoaded.current = true;
-    setBundleIds(new Set(bundles.filter((b) => b.bookIds.includes(initial.id)).map((b) => b.id)));
-  }, [initial, bundles, bundlesReady]);
-
   const preview = (file) => {
     const u = URL.createObjectURL(file);
     blobs.current.add(u);
@@ -181,19 +150,13 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
 
   const setField = (k) => (e) => setMeta((m) => ({ ...m, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
 
-  const addCollection = (raw) => {
-    const name = raw.trim().replace(/\s+/g, " ").slice(0, 40);
-    if (!name) return;
-    setCollections((c) => (c.length >= 12 || c.some((x) => x.toLowerCase() === name.toLowerCase()) ? c : [...c, name]));
-    setCollectionInput("");
-  };
   const toggleBundle = (id) =>
     setBundleIds((s) => {
       const next = new Set(s);
       next.has(id) ? next.delete(id) : next.add(id);
       return next;
     });
-  const collectionSuggestions = [...new Set([...collectionOptions, ...localCollections])];
+  const addCollection = (id) => setCollectionIds((l) => (l.includes(id) ? l : [...l, id]));
 
   // Switching templates keeps the pages. Right-hand images only exist in Open Spread, so leaving it asks first.
   const changeTemplate = (next) => {
@@ -347,7 +310,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
 
     const title = meta.title.trim();
     const author = meta.author.trim();
-    const category = meta.category.trim() || CATEGORIES[0];
+    const category = meta.category.trim();
     if (!title) return setError("A title is required.");
     if (publishing && (!author || !meta.category.trim())) return setError("Title, author and category are required to publish. Save as Draft to finish later.");
     if (publishing && pages.length === 0) return setError("Add at least one page before publishing. Save as Draft to finish later.");
@@ -363,21 +326,27 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       if (!Number.isFinite(Number(pricing.previewPages)) || Number(pricing.previewPages) < 0) return setError("Preview pages can't be negative.");
     }
     const priceFields = pricing.isFree
-      ? { is_free: true, price_usd: 0, price_bdt: 0, preview_pages: previewCount }
-      : { is_free: false, price_usd: priceUsd, price_bdt: Math.round(priceBdt), preview_pages: previewCount };
+      ? { isFree: true, priceUsdCents: 0, priceBdt: 0, previewPages: previewCount }
+      : { isFree: false, priceUsdCents: Math.round(priceUsd * 100), priceBdt: Math.round(priceBdt), previewPages: previewCount };
 
     setSaving(true);
     setSavingAs(target);
     const supabase = createClient();
-    const uploaded = [];
+    const uploaded = []; // { bucket, path } of every file this save uploaded, so a failed save can remove them
 
-    const upload = async (file, folder) => {
-      const ext = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
-      const path = `${folder}/${crypto.randomUUID()}.${ext}`;
-      const { error: err } = await supabase.storage.from(MEDIA_BUCKET).upload(path, file, { contentType: file.type, cacheControl: "31536000" });
+    // Files go straight from the browser to storage with the admin's session. Where they go depends on the page:
+    // covers, free books and the preview pages of paid books -> public storynest-media (saved as a public URL);
+    // later pages of a paid book -> private storynest-paid-media (saved as a "paid/…" path). The server re-checks the placement when saving.
+    const upload = async (file, bucket, folder) => {
+      const path = `${folder}/${crypto.randomUUID()}.${extOf(file.name)}`;
+      const { error: err } = await supabase.storage.from(bucket).upload(path, file, { contentType: file.type, cacheControl: bucket === MEDIA_BUCKET ? "31536000" : "3600" });
       if (err) throw new Error(`Couldn't upload ${file.name}: ${err.message}`);
-      uploaded.push(path);
-      return supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path).data.publicUrl;
+      uploaded.push({ bucket, path });
+      return bucket === MEDIA_BUCKET ? supabase.storage.from(bucket).getPublicUrl(path).data.publicUrl : path;
+    };
+    const uploadPage = (file, pageNumber) => {
+      const bucket = pageBucket(priceFields, pageNumber);
+      return upload(file, bucket, bucket === MEDIA_BUCKET ? "pages" : "paid/pending");
     };
 
     try {
@@ -388,9 +357,9 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       // Cover, page images and right-hand images all upload in parallel; allSettled lets us
       // clean up the ones that did succeed if another fails.
       const results = await Promise.allSettled([
-        cover.file ? upload(cover.file, "covers") : Promise.resolve(cover.url),
-        ...pages.map((p) => (p.file ? upload(p.file, "pages") : Promise.resolve(p.url))),
-        ...(isSpread ? pages.map((p) => (p.file2 ? upload(p.file2, "pages") : Promise.resolve(p.preview2 ? p.url2 : null))) : []),
+        cover.file ? upload(cover.file, MEDIA_BUCKET, "covers") : Promise.resolve(cover.url),
+        ...pages.map((p, i) => (p.file ? uploadPage(p.file, i + 1) : Promise.resolve(p.url))),
+        ...(isSpread ? pages.map((p, i) => (p.file2 ? uploadPage(p.file2, i + 1) : Promise.resolve(p.preview2 ? p.url2 : null))) : []),
       ]);
       const failed = results.find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
@@ -400,67 +369,36 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
       const secondUrls = isSpread ? urls.slice(1 + pages.length) : [];
 
       setProgress("Saving…");
-      const { data: savedId, error: err } = await supabase.rpc("save_book", {
-        p_book: {
-          id: initial?.id ?? null,
-          title,
-          author,
-          category,
-          age_level: Number(meta.ageLevel),
-          description: meta.description.trim() || null,
-          cover_url: coverUrl || null,
-          featured: meta.featured,
-          template,
-          // Extra keys are ignored until the migrations in supabase/migrations have been run.
-          title_bn: meta.titleBn.trim() || null,
-          description_bn: meta.descriptionBn.trim() || null,
-          status: nextStatus,
-          collections,
-          ...priceFields,
-        },
-        p_pages: pages.map((p, i) => ({
-          text: p.text.trim(),
-          illustration_url: pageUrls[i],
-          secondary_illustration_url: isSpread ? secondUrls[i] || null : null,
-        })),
-      });
-      if (err) throw new Error(err.message);
-      if (!pricingEnabled && savedId) {
-        writePricing(savedId, { isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages });
-      }
-      if (!crudEnabled && savedId) {
-        writeExtras(savedId, { status: nextStatus, titleBn: meta.titleBn.trim(), descriptionBn: meta.descriptionBn.trim(), collections });
-      }
+      const payload = {
+        title,
+        titleBn: meta.titleBn.trim(),
+        author,
+        category,
+        ageLevel: Number(meta.ageLevel),
+        description: meta.description.trim(),
+        descriptionBn: meta.descriptionBn.trim(),
+        coverUrl: coverUrl || null,
+        featured: meta.featured,
+        template,
+        status: nextStatus,
+        ...priceFields,
+        collectionIds,
+        pages: pages.map((p, i) => ({ text: p.text.trim(), illustration: pageUrls[i], secondary: isSpread ? secondUrls[i] || null : null })),
+      };
+      const res = editing ? await updateBook(initial.id, payload) : await createBook(payload);
+      if (res?.error) throw new Error(res.error);
+      const savedId = res.id;
 
-      // Bundle membership (bundles are kept in browser storage for now).
+      // Bundle membership lives in bundle_books; the book is already saved, so a failure here is reported without losing it.
       if (savedId) {
-        const summary = { id: savedId, title, image: coverUrl || PLACEHOLDER_COVER, category, isFree: priceFields.is_free, priceUsd: priceFields.price_usd, priceBdt: priceFields.price_bdt, previewPages: priceFields.preview_pages, description: "" };
-        for (const b of bundles) {
-          const has = b.bookIds.includes(savedId);
-          const want = bundleIds.has(b.id);
-          if (!has && !want) continue;
-          saveBundle({
-            ...b,
-            bookIds: want ? (has ? b.bookIds : [...b.bookIds, savedId]) : b.bookIds.filter((x) => x !== savedId),
-            bookSnapshots: { ...b.bookSnapshots, [savedId]: summary },
-          });
-        }
-      }
-
-      // Saved. Delete images this edit no longer uses (best effort).
-      if (editing) {
-        const keep = new Set([coverUrl, ...pageUrls, ...secondUrls]);
-        const stale = [initial.coverUrl, ...initial.pages.flatMap((p) => [p.illustration, p.secondary])]
-          .filter((u) => u && !keep.has(u))
-          .map(mediaPathFromUrl)
-          .filter(Boolean);
-        if (stale.length) await supabase.storage.from(MEDIA_BUCKET).remove(stale);
+        const bres = await setBookBundles(savedId, [...bundleIds]);
+        if (bres?.error) throw new Error(`The book was saved, but its bundles weren't updated: ${bres.error}`);
       }
 
       router.push("/admin/books");
       router.refresh();
     } catch (err) {
-      if (uploaded.length) await supabase.storage.from(MEDIA_BUCKET).remove(uploaded);
+      for (const f of uploaded) await supabase.storage.from(f.bucket).remove([f.path]); // best effort
       setError(err.message || "Something went wrong. Nothing was saved.");
       setSaving(false);
       setSavingAs("");
@@ -477,7 +415,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
   };
   const onDuplicate = () =>
     runAction(async () => {
-      const res = await duplicateBook(createClient(), initial.id, support);
+      const res = await duplicateBook(initial.id);
       if (res.error) return setActionError(res.error);
       router.push(`/admin/books/${res.id}/edit`);
       router.refresh();
@@ -485,20 +423,19 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
   const onToggleArchive = () =>
     runAction(async () => {
       const next = status === "archived" ? "published" : "archived";
-      const err = await setStatus(createClient(), [initial.id], next, support);
-      if (err) return setActionError(err);
+      const res = await bulkUpdateBookStatus([initial.id], next);
+      if (res.error) return setActionError(res.error);
       setBookStatus(next);
       router.refresh();
     });
   const onDelete = async () => {
     setActionBusy(true);
     setActionError("");
-    const err = await deleteBooks(createClient(), [initial.id]);
-    if (err) {
+    const res = await deleteBook([initial.id]);
+    if (res.error) {
       setActionBusy(false);
-      return setActionError(err);
+      return setActionError(res.error);
     }
-    for (const b of bundles) if (b.bookIds.includes(initial.id)) saveBundle({ ...b, bookIds: b.bookIds.filter((x) => x !== initial.id) });
     router.push("/admin/books");
     router.refresh();
   };
@@ -547,12 +484,6 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
         </div>
       )}
 
-      {!crudEnabled && (
-        <p role="note" className="rounded-xl bg-[#FFD166]/30 p-3 text-sm font-semibold">
-          Status, Bengali text and collections aren&apos;t in the database yet, so they&apos;re only remembered in this browser (drafts stay visible on the public site). Run <code>supabase/migrations/add_book_crud_fields.sql</code> to make them live.
-        </p>
-      )}
-
       <fieldset disabled={saving} className="grid gap-6 rounded-2xl bg-white p-6 shadow md:grid-cols-[1fr_240px]">
         <legend className="sr-only">Book details</legend>
 
@@ -577,7 +508,7 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
           </label>
           <label className="text-sm font-semibold">Category
             <input className={input} list="categories" value={meta.category} onChange={setField("category")} aria-required="true" />
-            <datalist id="categories">{CATEGORIES.map((c) => <option key={c} value={c} />)}</datalist>
+            <datalist id="categories">{categoryOptions.map((c) => <option key={c.name} value={c.name} />)}</datalist>
           </label>
           <label className="text-sm font-semibold">Age level
             <select className={input} value={meta.ageLevel} onChange={setField("ageLevel")}>
@@ -596,31 +527,31 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
           </label>
 
           <div className="sm:col-span-2">
-            <label htmlFor="collection-input" className="text-sm font-semibold">Collections</label>
+            <p id="collections-label" className="text-sm font-semibold">Collections</p>
             <div className="mt-1 flex flex-wrap items-center gap-2 rounded-xl border border-muted-gray/50 bg-white px-2 py-2">
-              {collections.map((c) => (
-                <span key={c} className="inline-flex items-center gap-1 rounded-full bg-[#FFD166]/40 py-0.5 pl-3 pr-1 text-sm font-semibold">
-                  {c}
-                  <button type="button" aria-label={`Remove collection ${c}`} onClick={() => setCollections((l) => l.filter((x) => x !== c))} className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-[#3D2C2E]/10">
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-              <input
-                id="collection-input"
-                list="collection-suggestions"
-                value={collectionInput}
-                placeholder={collections.length ? "Add another…" : "Type a name, press Enter (e.g. Bedtime Favorites)"}
-                onChange={(e) => (e.target.value.endsWith(",") ? addCollection(e.target.value.slice(0, -1)) : setCollectionInput(e.target.value))}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") (e.preventDefault(), addCollection(collectionInput));
-                  else if (e.key === "Backspace" && !collectionInput && collections.length) setCollections((l) => l.slice(0, -1));
-                }}
-                onBlur={() => addCollection(collectionInput)}
-                className="min-w-[10rem] flex-1 bg-transparent px-1 py-1 text-sm font-normal focus:outline-none"
-              />
-              <datalist id="collection-suggestions">{collectionSuggestions.filter((c) => !collections.includes(c)).map((c) => <option key={c} value={c} />)}</datalist>
+              {collectionIds.map((cid) => {
+                const c = collectionOptions.find((o) => o.id === cid);
+                return (
+                  <span key={cid} className="inline-flex items-center gap-1 rounded-full bg-[#FFD166]/40 py-0.5 pl-3 pr-1 text-sm font-semibold">
+                    {c?.title ?? `Collection ${cid}`}
+                    <button type="button" aria-label={`Remove collection ${c?.title ?? cid}`} onClick={() => setCollectionIds((l) => l.filter((x) => x !== cid))} className="flex h-5 w-5 items-center justify-center rounded-full hover:bg-[#3D2C2E]/10">
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })}
+              <select
+                aria-labelledby="collections-label"
+                value=""
+                onChange={(e) => e.target.value && addCollection(Number(e.target.value))}
+                disabled={collectionOptions.every((o) => collectionIds.includes(o.id))}
+                className="min-w-[10rem] flex-1 bg-transparent px-1 py-1 text-sm font-normal focus:outline-none disabled:opacity-50"
+              >
+                <option value="">{collectionOptions.length === 0 ? "No collections yet" : collectionIds.length ? "Add another…" : "Add to a collection…"}</option>
+                {collectionOptions.filter((o) => !collectionIds.includes(o.id)).map((o) => <option key={o.id} value={o.id}>{o.title}</option>)}
+              </select>
             </div>
+            <p className="mt-1 text-xs text-text-dark/60"><Link href="/admin/collections" className="font-semibold text-primary-accent hover:underline">Manage collections</Link></p>
           </div>
 
           <div className="sm:col-span-2">
@@ -697,11 +628,6 @@ export default function BookBuilder({ initial, initialTemplate, pricingEnabled =
               <input className={input} type="number" min="0" step="1" inputMode="numeric" value={pricing.previewPages} onChange={setPrice("previewPages")} />
             </label>
           </div>
-        )}
-        {!pricing.isFree && !pricingEnabled && (
-          <p role="note" className="rounded-xl bg-[#FFD166]/30 p-3 text-sm font-semibold">
-            The database doesn&apos;t have pricing columns yet, so this price is only remembered in this browser. Run <code>supabase/migrations/add_book_pricing.sql</code> to make it live.
-          </p>
         )}
       </fieldset>
 

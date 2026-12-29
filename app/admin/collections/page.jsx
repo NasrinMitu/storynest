@@ -1,12 +1,9 @@
-import { FolderHeart } from "lucide-react";
-import AdminPlaceholder from "@/components/admin/AdminPlaceholder";
+import CollectionsManager from "@/components/admin/CollectionsManager";
+import { getBookOptions, getCollections } from "@/lib/books";
 
 export const metadata = { title: "Collections" };
 
-export default function AdminCollectionsPage() {
-  return (
-    <AdminPlaceholder title="Collections" icon={FolderHeart}>
-      Hand-picked shelves like “Bedtime Favorites” or “Summer Reads” will be managed here.
-    </AdminPlaceholder>
-  );
+export default async function AdminCollectionsPage() {
+  const [collections, books] = await Promise.all([getCollections(), getBookOptions()]);
+  return <CollectionsManager collections={collections} books={books} />;
 }

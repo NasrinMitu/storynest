@@ -3,10 +3,11 @@
 import { useMemo, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Star } from "lucide-react";
-import { useMonetization } from "@/context/MonetizationContext";
+import { deleteBundle, toggleBundlePublished } from "@/app/admin/_actions/bundles";
 import { AGE_LEVELS } from "@/lib/constants";
-import { formatAmount, getBundleStats, isBundleFeatured } from "@/lib/mock-store";
+import { formatAmount, getBundleStats } from "@/lib/mock-store";
 import ConfirmDialog from "./ConfirmDialog";
 
 const TABS = [
@@ -15,11 +16,26 @@ const TABS = [
   ["draft", "Draft", (b) => b.status === "draft"],
 ];
 
-/** Bundles table for /admin/bundles. Bundles are stored in this browser (see MonetizationContext) and show on the public site right away. */
-export default function BundlesAdminList() {
-  const { bundles, deleteBundle } = useMonetization();
+/** Bundles table for /admin/bundles. `bundles` are the live Supabase rows (drafts included), loaded on the server. */
+export default function BundlesAdminList({ bundles, loadError = "" }) {
+  const router = useRouter();
   const [tab, setTab] = useState("all");
   const [toDelete, setToDelete] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(loadError);
+
+  const run = async (fn) => {
+    setBusy(true);
+    setError("");
+    const res = await fn();
+    setBusy(false);
+    if (res?.error) {
+      setError(res.error);
+      return false;
+    }
+    router.refresh();
+    return true;
+  };
 
   const counts = useMemo(() => Object.fromEntries(TABS.map(([k, , fn]) => [k, bundles.filter(fn).length])), [bundles]);
   const rows = bundles.filter(TABS.find(([k]) => k === tab)[2]);
@@ -35,7 +51,8 @@ export default function BundlesAdminList() {
           + New Bundle
         </Link>
       </div>
-      <p className="mb-6 text-sm text-[#3D2C2E]/70">Preview data. Bundles are saved in this browser only and show on the public site right away.</p>
+      <p className="mb-6 text-sm text-[#3D2C2E]/70">Published bundles show on the public site right away.</p>
+      {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{error}</p>}
 
       <div role="tablist" aria-label="Bundle status" className="no-scrollbar mb-4 flex gap-2 overflow-x-auto pb-1">
         {TABS.map(([key, text]) => (
@@ -98,8 +115,8 @@ export default function BundlesAdminList() {
                     </td>
                     <td className="px-4 py-3">
                       <span className="flex items-center gap-2">
-                        <span className={`whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold ${published ? "bg-[#06D6A0]/20 text-[#1f6b55]" : "bg-[#FFD166]/50 text-[#3D2C2E]"}`}>{published ? "Published" : "Draft"}</span>
-                        {isBundleFeatured(b) && (
+                        <button type="button" disabled={busy} aria-label={`${published ? "Unpublish" : "Publish"} ${b.title}`} title={published ? "Click to unpublish" : "Click to publish"} onClick={() => run(() => toggleBundlePublished(b.id, !published))} className={`whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-bold disabled:opacity-60 ${published ? "bg-[#06D6A0]/20 text-[#1f6b55]" : "bg-[#FFD166]/50 text-[#3D2C2E]"}`}>{published ? "Published" : "Draft"}</button>
+                        {b.featured && (
                           <span title="Featured on the Home page" aria-label="Featured" role="img">
                             <Star size={16} aria-hidden="true" className="fill-[#FFD166] text-[#E0A800]" />
                           </span>
@@ -125,7 +142,10 @@ export default function BundlesAdminList() {
         title={toDelete ? `Delete “${toDelete.title}”?` : ""}
         confirmLabel="Delete Bundle"
         danger
-        onConfirm={() => (deleteBundle(toDelete.id), setToDelete(null))}
+        busy={busy}
+        onConfirm={async () => {
+          if (await run(() => deleteBundle(toDelete.id))) setToDelete(null);
+        }}
         onCancel={() => setToDelete(null)}
       >
         The bundle is removed from the site right away. The books inside it are not deleted.

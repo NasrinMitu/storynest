@@ -1,21 +1,21 @@
 import { notFound } from "next/navigation";
 import Reader from "@/components/Reader";
-import { getBookWithPages } from "@/lib/books";
+import { getReaderBook, getReaderTitle } from "@/lib/reader-data";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 
 export async function generateMetadata({ params }) {
   const { id } = await params;
   return {
-    title: `Reading ${(await getBookWithPages(id))?.title ?? "a story"}`,
+    title: `Reading ${(await getReaderTitle(id)) ?? "a story"}`,
     robots: { index: false, follow: true },
   };
 }
 
 export default async function ReadPage({ params }) {
   const { id } = await params;
-  const book = await getBookWithPages(id);
-  if (!book) notFound();
+  const result = await getReaderBook(id);
+  if (!result) notFound();
 
   // Signed-out readers get a "Sign In to Restore Purchase" link on the paywall.
   let signedIn = false;
@@ -24,5 +24,5 @@ export default async function ReadPage({ params }) {
     signedIn = Boolean((await supabase.auth.getUser()).data.user);
   }
 
-  return <Reader key={book.id} book={book} signedIn={signedIn} />;
+  return <Reader key={result.book.id} book={result.book} hasAccess={result.hasAccess} signedIn={signedIn} />;
 }

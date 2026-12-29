@@ -2,8 +2,8 @@ import Link from "next/link";
 import BooksResults from "@/components/BooksResults";
 import Notice from "@/components/Notice";
 import AccessPills from "@/components/monetization/AccessPills";
-import { getBooks } from "@/lib/books";
-import { AGE_LEVELS, CATEGORIES } from "@/lib/constants";
+import { getBooks, getCategories, getCollections } from "@/lib/books";
+import { AGE_LEVELS } from "@/lib/constants";
 import { SHOW_MOCK_CATALOG, filterMockBooks, withMonetization } from "@/lib/mock-store";
 
 const first = (v) => String(Array.isArray(v) ? v[0] : (v ?? "")).trim();
@@ -24,13 +24,18 @@ export default async function BooksPage({ searchParams }) {
   const q = first(sp.q);
   const category = first(sp.category);
   const age = first(sp.age);
-  const filtered = Boolean(q || category || age);
+  const collection = first(sp.collection);
+  const filtered = Boolean(q || category || age || collection);
 
-  const { books: dbBooks, error } = await getBooks({ q, category, age });
+  const [{ books: dbBooks, error }, categoryRows, collectionRows] = await Promise.all([getBooks({ q, category, age, collection }), getCategories(), getCollections()]);
   const { books: all } = filtered ? await getBooks() : { books: dbBooks };
-  const categories = [...new Set([...CATEGORIES, ...all.map((b) => b.category)])];
-  // Books without monetization fields come back as free. The mock catalog only shows in development (see lib/mock-store.js).
-  const books = [...dbBooks, ...(SHOW_MOCK_CATALOG ? filterMockBooks({ q, category, age }) : [])].map(withMonetization);
+  // Categories from the admin's list (in its order), plus any a book still uses that isn't in the list.
+  const categories = [...new Set([...categoryRows.map((c) => c.name), ...all.map((b) => b.category)])];
+  // Only active collections that currently hold at least one live book are worth filtering by.
+  const usedCollections = new Set(all.flatMap((b) => b.collectionLinks.map((c) => c.slug)));
+  const collections = collectionRows.filter((c) => c.isActive && usedCollections.has(c.slug));
+  // The mock catalog only shows in development (see lib/mock-store.js) and has no collections.
+  const books = [...dbBooks, ...(SHOW_MOCK_CATALOG && !collection ? filterMockBooks({ q, category, age }) : [])].map(withMonetization);
 
   return (
     <div className="px-0 py-8">
@@ -45,6 +50,12 @@ export default async function BooksPage({ searchParams }) {
           <option value="">All ages</option>
           {Object.entries(AGE_LEVELS).map(([n, l]) => <option key={n} value={n}>Level {n}: {l.name} ({l.ages})</option>)}
         </select>
+        {collections.length > 0 && (
+          <select name="collection" defaultValue={collection} aria-label="Collection" className={field}>
+            <option value="">All collections</option>
+            {collections.map((c) => <option key={c.slug} value={c.slug}>{c.title}</option>)}
+          </select>
+        )}
         <button type="submit" className="rounded-full bg-primary-accent px-5 py-2 text-sm font-semibold text-white hover:bg-primary-accent-hover">Filter</button>
         {filtered && <Link href="/books" className="text-sm font-semibold text-primary-accent underline">Clear</Link>}
         <AccessPills />

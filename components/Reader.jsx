@@ -162,7 +162,11 @@ function stepIndex(steps, v) {
   return Math.max(0, steps.findIndex((s) => s.page === v.page));
 }
 
-export default function Reader({ book, signedIn = false }) {
+/**
+ * `book.pages` has one entry per page of the whole book: the pages this reader may see, then empty placeholders for the locked ones
+ * (the server never sends locked text or artwork). `hasAccess` is the server's verdict (row-level security), not browser storage.
+ */
+export default function Reader({ book, hasAccess, signedIn = false }) {
   const template = book.template ?? "split";
   const isSplit = template === "split";
   const isDouble = template === "double_image";
@@ -174,7 +178,7 @@ export default function Reader({ book, signedIn = false }) {
   // Paid books that aren't unlocked can be read up to `previewPages`; the next slide is the paywall.
   const money = getBookMonetization(book);
   const previewPages = Math.max(0, Math.min(money.previewPages, total));
-  const locked = !isBookUnlocked(book) && total > previewPages;
+  const locked = !(hasAccess ?? isBookUnlocked(book)) && total > previewPages;
   const bundle = getBundleForBook(book.id, publishedBundles);
 
   // `page` is the index into book.pages. `side` (0 = left, 1 = right) only matters for Open Spread on small screens,
@@ -425,7 +429,7 @@ export default function Reader({ book, signedIn = false }) {
   const progressText = onPaywall
     ? t(lang, "previewComplete")
     : locked
-      ? fmt(lang, "previewProgress", { n: idx + 1, total: steps.length })
+      ? fmt(lang, "previewProgress", { n: page + 1, total })
       : `${unitLabel} ${idx + 1} of ${steps.length}`;
   const renderImage = (src, alt, sizes, priority = false) => (
     <Illustration

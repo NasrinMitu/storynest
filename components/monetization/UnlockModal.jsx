@@ -6,9 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Check, X } from "lucide-react";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
-import { gatewayFor, getBundleBooks, getBundleForBook, getBundleStats } from "@/lib/mock-store";
-import { createClient } from "@/lib/supabase/client";
-import { isSupabaseConfigured } from "@/lib/supabase/config";
+import { getBundleBooks, getBundleForBook, getBundleStats } from "@/lib/mock-store";
 import { fmt, label, localizeNumber } from "@/lib/monetization-labels";
 
 const GATEWAYS = { BDT: ["bkash", "nagad", "card"], USD: ["card"] };
@@ -52,11 +50,12 @@ function Confetti() {
 function UnlockDialog({ request, onClose }) {
   const { lang } = useLanguage();
   const reduceMotion = useReducedMotion();
-  const { publishedBundles, bundles, unlockBook, unlockBundle, addOrder } = useMonetization();
+  const { publishedBundles, bundles } = useMonetization();
   const dialogRef = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   const [done, setDone] = useState(false);
+  const [notice, setNotice] = useState("");
 
   const book = request.book ?? null;
   const bundle = request.bundleId ? bundles.find((b) => b.id === request.bundleId) : getBundleForBook(book.id, publishedBundles);
@@ -120,33 +119,12 @@ function UnlockDialog({ request, onClose }) {
     if (done) dialogRef.current?.querySelector("[data-autofocus]")?.focus();
   }, [done]);
 
-  const simulate = async () => {
-    // Who bought it: the signed-in email when there is one.
-    let userEmail = "guest";
-    if (isSupabaseConfigured) {
-      try {
-        userEmail = (await createClient().auth.getUser()).data.user?.email ?? "guest";
-      } catch {
-        // Not signed in; keep "guest".
-      }
-    }
-    if (mode === "book") unlockBook(book.id);
-    else unlockBundle(bundle.id);
-    addOrder({
-      customerEmail: userEmail,
-      itemType: mode,
-      itemId: String(item.id),
-      itemTitle,
-      unlockedItems: mode === "book" ? [{ id: book.id, title: book.title }] : getBundleBooks(bundle).map((b) => ({ id: b.id, title: b.title })),
-      gateway: gatewayFor(gateway, currency), // the processor behind what the buyer picked
-      paymentMethod: gateway,
-      currency,
-      amount,
-      status: "paid",
-      accessGranted: true,
-    });
-    setDone(true);
-  };
+  // Phase 5 plugs the real gateway in here: create a pending order on the server for { itemType: mode, itemId: item.id, currency, gateway },
+  // send the buyer to the processor, and let the webhook mark the order paid. Access is never granted from the browser.
+  const startCheckout = () => setNotice(label(lang, "checkoutSoon"));
+  // Phase 5: call this after the server confirms the order is paid (then router.refresh() so the library and paywalls update).
+  const showPurchased = () => setDone(true);
+  void showPurchased;
 
   const closeOnly = (e) => e.stopPropagation();
 
@@ -244,7 +222,8 @@ function UnlockDialog({ request, onClose }) {
 
             <p className="rounded-xl bg-[#FFD166]/25 px-3 py-2 text-sm font-semibold">{label(lang, "previewCheckoutNote")}</p>
 
-            <button type="button" onClick={simulate} className="w-full rounded-full bg-[#FF6B6B] px-6 py-3.5 text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">
+            {notice && <p role="status" className="rounded-xl bg-[#FF6B6B]/10 px-3 py-2 text-sm font-semibold">{notice}</p>}
+            <button type="button" onClick={startCheckout} className="w-full rounded-full bg-[#FF6B6B] px-6 py-3.5 text-base font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">
               {fmt(lang, "simulatePurchase", { price: priceText })}
             </button>
           </div>

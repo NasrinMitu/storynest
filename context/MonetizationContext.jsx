@@ -1,10 +1,8 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { SHOW_MOCK_CATALOG, getBookMonetization, mockBundles, mockOrders, normalizeOrder } from "@/lib/mock-store";
+import { SHOW_MOCK_CATALOG, getBookMonetization, mockOrders, normalizeOrder } from "@/lib/mock-store";
 
-const PURCHASES_KEY = "storynest-mock-purchases";
-const BUNDLES_KEY = "storynest-mock-bundles";
 const ORDERS_KEY = "storynest-mock-orders";
 const MonetizationContext = createContext(null);
 
@@ -26,21 +24,18 @@ function write(key, value) {
 }
 
 const list = (v) => (Array.isArray(v) ? v : []);
-const add = (l, id) => (l.includes(id) ? l : [...l, id]);
-const remove = (l, id) => l.filter((x) => x !== id);
+
+const NO_ACCESS = { signedIn: false, bookIds: [], bundleIds: [] };
 
 /**
- * Mock purchases, bundles built in /admin, and orders. All of it lives in localStorage, so nothing is charged
- * and nothing leaves this browser. Swap the reads and writes for Supabase calls when payments are real.
+ * `bundles` (live Supabase rows, drafts only for the admin) and `access` (what the signed-in user has paid for) come from
+ * the server layouts via lib/bundles.js getMonetizationData(), so unlock state is never read from the browser.
+ * Only the admin Orders screen still keeps mock orders in localStorage (replaced when real payments arrive in Phase 5).
  */
-export function MonetizationProvider({ children }) {
-  const [unlockedBookIds, setBooks] = useState([]);
-  const [unlockedBundleIds, setBundles] = useState([]);
-  const [customBundles, setCustomBundles] = useState([]);
-  const [deletedBundleIds, setDeletedBundleIds] = useState([]);
+export function MonetizationProvider({ children, bundles = [], access = NO_ACCESS }) {
   const [newOrders, setNewOrders] = useState([]);
   const [orderPatches, setOrderPatches] = useState({}); // admin changes to an order: { [id]: { status, accessGranted } }
-  const [ready, setReady] = useState(false);
+  const [ordersReady, setOrdersReady] = useState(false);
   const [unlockRequest, setUnlockRequest] = useState(null);
   const openUnlock = useCallback((request) => setUnlockRequest(request), []);
   const closeUnlock = useCallback(() => setUnlockRequest(null), []);
@@ -48,20 +43,14 @@ export function MonetizationProvider({ children }) {
   // Read after mount so server and client render the same HTML.
   useEffect(() => {
     const load = () => {
-      const p = read(PURCHASES_KEY, {});
-      setBooks(list(p.books));
-      setBundles(list(p.bundles));
-      const b = read(BUNDLES_KEY, {});
-      setCustomBundles(list(b.custom));
-      setDeletedBundleIds(list(b.deleted));
       const o = read(ORDERS_KEY, {});
       setNewOrders(list(o.orders).map(normalizeOrder));
       setOrderPatches(o.patches && typeof o.patches === "object" && !Array.isArray(o.patches) ? o.patches : {});
     };
     load();
-    setReady(true);
+    setOrdersReady(true);
     const sync = (e) => {
-      if ([PURCHASES_KEY, BUNDLES_KEY, ORDERS_KEY].includes(e.key)) load();
+      if (e.key === ORDERS_KEY) load();
     };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -69,26 +58,12 @@ export function MonetizationProvider({ children }) {
 
   // Save only after the first read, so the empty initial state never overwrites saved data.
   useEffect(() => {
-    if (ready) write(PURCHASES_KEY, { books: unlockedBookIds, bundles: unlockedBundleIds });
-  }, [ready, unlockedBookIds, unlockedBundleIds]);
-  useEffect(() => {
-    if (ready) write(BUNDLES_KEY, { custom: customBundles, deleted: deletedBundleIds });
-  }, [ready, customBundles, deletedBundleIds]);
-  useEffect(() => {
-    if (ready) write(ORDERS_KEY, { orders: newOrders, patches: orderPatches });
-  }, [ready, newOrders, orderPatches]);
+    if (ordersReady) write(ORDERS_KEY, { orders: newOrders, patches: orderPatches });
+  }, [ordersReady, newOrders, orderPatches]);
 
-  // Seed bundles (when the mock catalog is visible) with admin edits and deletions applied, then bundles created in /admin.
-  const bundles = useMemo(() => {
-    const seed = SHOW_MOCK_CATALOG ? mockBundles : [];
-    const edited = new Map(customBundles.map((b) => [b.id, b]));
-    const seedIds = new Set(seed.map((b) => b.id));
-    return [
-      ...seed.filter((b) => !deletedBundleIds.includes(b.id)).map((b) => edited.get(b.id) ?? b),
-      ...customBundles.filter((b) => !seedIds.has(b.id)),
-    ];
-  }, [customBundles, deletedBundleIds]);
   const publishedBundles = useMemo(() => bundles.filter((b) => b.status !== "draft"), [bundles]);
+  const unlockedBooks = useMemo(() => new Set(access.bookIds), [access.bookIds]);
+  const unlockedBundles = useMemo(() => new Set(access.bundleIds), [access.bundleIds]);
 
   const orders = useMemo(
     () =>
@@ -98,54 +73,27 @@ export function MonetizationProvider({ children }) {
     [newOrders, orderPatches],
   );
 
-  // Free, unlocked on its own, or part of an unlocked bundle. Accepts a book id, or a book object that has monetization fields.
+  // Free, or covered by a paid order (the book itself or a bundle containing it). Accepts a book id or a book object.
   const isBookUnlocked = useCallback(
     (bookOrId) => {
       const id = typeof bookOrId === "object" && bookOrId !== null ? bookOrId.id : bookOrId;
-      if (getBookMonetization(bookOrId).isFree) return true;
-      if (unlockedBookIds.includes(id)) return true;
-      return bundles.some((b) => unlockedBundleIds.includes(b.id) && b.bookIds.includes(Number(id)));
+      return getBookMonetization(bookOrId).isFree || unlockedBooks.has(Number(id));
     },
-    [unlockedBookIds, unlockedBundleIds, bundles],
+    [unlockedBooks],
   );
-
-  // Unlocks or locks what an order bought: the book itself, or the whole bundle.
-  const syncAccess = useCallback((order, granted) => {
-    if (order.itemType === "bundle") setBundles((l) => (granted ? add(l, order.itemId) : remove(l, order.itemId)));
-    else setBooks((l) => (granted ? add(l, Number(order.itemId)) : remove(l, Number(order.itemId))));
-  }, []);
 
   const value = useMemo(
     () => ({
-      ready,
-      unlockedBookIds,
-      unlockedBundleIds,
+      ready: true,
+      signedIn: access.signedIn,
       isBookUnlocked,
-      isBundleUnlocked: (bundleId) => unlockedBundleIds.includes(bundleId),
-      unlockBook: (id) => setBooks((l) => add(l, id)),
-      lockBook: (id) => setBooks((l) => remove(l, id)),
-      toggleBookUnlock: (id) => setBooks((l) => (l.includes(id) ? remove(l, id) : add(l, id))),
-      // Unlocking a bundle unlocks every book in it (see isBookUnlocked); locking it takes that access away again.
-      unlockBundle: (id) => setBundles((l) => add(l, id)),
-      lockBundle: (id) => setBundles((l) => remove(l, id)),
-      resetMockPurchases: () => {
-        setBooks([]);
-        setBundles([]);
-      },
+      isBundleUnlocked: (bundleId) => unlockedBundles.has(bundleId) || Boolean(bundles.find((b) => b.id === bundleId)?.isUnlocked),
 
-      // Bundles: `bundles` includes drafts (for /admin), `publishedBundles` is what the public site shows.
+      // Bundles: `bundles` includes drafts (admin layout only), `publishedBundles` is what the public site shows.
       bundles,
       publishedBundles,
-      saveBundle: (bundle) => {
-        setCustomBundles((l) => [...l.filter((b) => b.id !== bundle.id), bundle]);
-        setDeletedBundleIds((l) => remove(l, bundle.id));
-      },
-      deleteBundle: (id) => {
-        setCustomBundles((l) => l.filter((b) => b.id !== id));
-        setDeletedBundleIds((l) => add(l, id));
-      },
 
-      // Orders (newest first). New orders get the next SN-#### number and a transaction id.
+      // Mock orders for /admin/orders (browser only until Phase 5). Changing one doesn't change real access.
       orders,
       addOrder: (order) => {
         const last = orders.reduce((n, o) => Math.max(n, Number(/(\d+)$/.exec(o.id)?.[1]) || 0), 1000);
@@ -154,22 +102,15 @@ export function MonetizationProvider({ children }) {
         setNewOrders((l) => [...l, created]);
         return created;
       },
-      // Admin actions. Access is the same unlock state readers see (this browser's mock purchases).
-      setOrderAccess: (order, granted) => {
-        setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], accessGranted: granted } }));
-        syncAccess(order, granted);
-      },
-      refundOrder: (order) => {
-        setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], status: "refunded", accessGranted: false } }));
-        syncAccess(order, false);
-      },
+      setOrderAccess: (order, granted) => setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], accessGranted: granted } })),
+      refundOrder: (order) => setOrderPatches((p) => ({ ...p, [order.id]: { ...p[order.id], status: "refunded", accessGranted: false } })),
 
-      // The checkout preview. openUnlock({ book: { id, title, priceUsd, priceBdt } }) or openUnlock({ bundleId }).
+      // The checkout dialog. openUnlock({ book: { id, title, priceUsd, priceBdt } }) or openUnlock({ bundleId }).
       unlockRequest,
       openUnlock,
       closeUnlock,
     }),
-    [ready, unlockedBookIds, unlockedBundleIds, isBookUnlocked, bundles, publishedBundles, orders, syncAccess, unlockRequest, openUnlock, closeUnlock],
+    [access.signedIn, isBookUnlocked, unlockedBundles, bundles, publishedBundles, orders, unlockRequest, openUnlock, closeUnlock],
   );
 
   return <MonetizationContext.Provider value={value}>{children}</MonetizationContext.Provider>;

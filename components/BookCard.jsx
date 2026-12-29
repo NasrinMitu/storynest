@@ -30,6 +30,11 @@ export default function BookCard({ book }) {
           <Link href={`/books/${book.id}`} className="hover:text-primary-accent">{book.title}</Link>
         </h3>
         <p className="line-clamp-2 text-sm text-text-dark/75">{book.description}</p>
+        {book.collections?.length > 0 && (
+          <ul aria-label="Collections" className="flex flex-wrap gap-1.5">
+            {book.collections.slice(0, 2).map((name) => <li key={name} className="rounded-full bg-secondary-accent/40 px-2.5 py-0.5 text-xs font-semibold">{name}</li>)}
+          </ul>
+        )}
         <Link
           href={`/books/${book.id}/read`}
           className="mt-auto self-start rounded-full bg-primary-accent px-4 py-1.5 text-sm font-semibold text-white hover:bg-primary-accent-hover"

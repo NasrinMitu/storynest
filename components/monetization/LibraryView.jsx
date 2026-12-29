@@ -8,20 +8,14 @@ import BookCard from "@/components/BookCard";
 import BundleCard from "@/components/monetization/BundleCard";
 import { useLanguage } from "@/context/LanguageContext";
 import { useMonetization } from "@/context/MonetizationContext";
-import { getBundleBooks, mockBooks } from "@/lib/mock-store";
 import { label, localizeNumber } from "@/lib/monetization-labels";
 
-/** Everything the reader has unlocked: bundles, and paid books (bought one by one or through a bundle). */
-export default function LibraryView() {
+/** Everything the signed-in reader has paid for: bundles, and every book (bought alone or inside a bundle). Loaded from orders on the server. */
+export default function LibraryView({ signedIn, bundles, books }) {
   const { lang } = useLanguage();
-  const { ready, isBookUnlocked, isBundleUnlocked, publishedBundles, openUnlock } = useMonetization();
+  const { openUnlock } = useMonetization();
   const [tab, setTab] = useState("bundles");
 
-  const bundles = publishedBundles.filter((b) => isBundleUnlocked(b.id));
-  // Every paid book we know about: the mock catalog plus books inside bundles built in /admin.
-  const known = new Map(mockBooks.map((b) => [b.id, b]));
-  publishedBundles.forEach((b) => getBundleBooks(b).forEach((book) => known.has(book.id) || known.set(book.id, book)));
-  const books = [...known.values()].filter((b) => !b.isFree && isBookUnlocked(b));
   const tabs = [
     { id: "bundles", text: label(lang, "myBundles"), count: bundles.length },
     { id: "books", text: label(lang, "unlockedBooks"), count: books.length },
@@ -37,7 +31,7 @@ export default function LibraryView() {
           <p className="mx-auto mt-3 max-w-xl text-lg text-[#3D2C2E]/80">{label(lang, "libraryIntro")}</p>
         </div>
 
-        <div role="tablist" aria-label={label(lang, "myLibrary")} className="no-scrollbar mb-8 flex justify-start gap-2 overflow-x-auto pb-1 sm:justify-center">
+        <div role="tablist" hidden={!signedIn} aria-label={label(lang, "myLibrary")} className="no-scrollbar mb-8 flex justify-start gap-2 overflow-x-auto pb-1 sm:justify-center">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
@@ -61,7 +55,16 @@ export default function LibraryView() {
         </div>
 
         <div id="library-panel" role="tabpanel" aria-labelledby={`library-tab-${tab}`} className="min-h-48">
-          {ready && (
+          {!signedIn ? (
+            <div className="mx-auto flex max-w-md flex-col items-center gap-5 rounded-3xl border border-[#3D2C2E]/10 bg-white p-10 text-center">
+              <span className="flex h-16 w-16 items-center justify-center rounded-full bg-[#FFD166]/40 text-[#3D2C2E]">
+                <Sparkles size={30} aria-hidden="true" />
+              </span>
+              <p className="text-lg leading-relaxed text-[#3D2C2E]/80">{label(lang, "librarySignedOut")}</p>
+              <Link href="/sign-in?next=/library" className="rounded-full bg-[#FF6B6B] px-7 py-3 font-bold leading-normal text-white transition-colors hover:bg-[#E05252]">{label(lang, "signInToLibrary")}</Link>
+              <Link href="/bundles" className="text-sm font-semibold underline underline-offset-4">{label(lang, "exploreBundles")}</Link>
+            </div>
+          ) : (
             <AnimatePresence mode="wait" initial={false}>
               <motion.div key={tab} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }}>
                 {items.length === 0 ? (

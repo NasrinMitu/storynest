@@ -78,7 +78,7 @@ export default function BookActions({ id, title, monetization }) {
         </div>
         <p role="status" className="text-sm text-text-dark/70">{status}</p>
       </div>
-      {locked && <BundleUpsell bookId={id} />}
+      {locked && <BundleUpsell bookId={id} priceUsd={m.priceUsd} priceBdt={m.priceBdt} />}
     </div>
   );
 }

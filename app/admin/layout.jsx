@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import AdminShell from "@/components/admin/AdminShell";
 import { MonetizationProvider } from "@/context/MonetizationContext";
 import { isAdminUser } from "@/lib/admin";
+import { getMonetizationData } from "@/lib/bundles";
 import { isSupabaseConfigured } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 
@@ -17,9 +18,10 @@ export default async function AdminLayout({ children }) {
   }
   if (!isAdminUser(user)) redirect("/sign-in?next=/admin");
   const email = user.email;
+  const { access, bundles } = await getMonetizationData({ includeDrafts: true }); // the admin sees draft bundles too
 
   return (
-    <MonetizationProvider>
+    <MonetizationProvider bundles={bundles} access={access}>
       <AdminShell user={{ email, initial: email.charAt(0) || "A" }}>{children}</AdminShell>
     </MonetizationProvider>
   );

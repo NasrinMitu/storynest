@@ -1,12 +1,9 @@
-import { Tags } from "lucide-react";
-import AdminPlaceholder from "@/components/admin/AdminPlaceholder";
+import CategoriesManager from "@/components/admin/CategoriesManager";
+import { getCategories, getCategoryCounts } from "@/lib/books";
 
 export const metadata = { title: "Categories" };
 
-export default function AdminCategoriesPage() {
-  return (
-    <AdminPlaceholder title="Categories" icon={Tags}>
-      Book categories such as Animals, Fantasy and Adventure will be managed here. For now they are set per book.
-    </AdminPlaceholder>
-  );
+export default async function AdminCategoriesPage() {
+  const [categories, counts] = await Promise.all([getCategories(), getCategoryCounts()]);
+  return <CategoriesManager categories={categories} counts={counts} />;
 }

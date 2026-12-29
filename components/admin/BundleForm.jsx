@@ -1,41 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Reorder, useDragControls } from "framer-motion";
 import { ArrowDown, ArrowUp, GripVertical, ImagePlus, Plus, Search, Trash2 } from "lucide-react";
-import { useMonetization } from "@/context/MonetizationContext";
+import { createBundle, deleteBundle, updateBundle } from "@/app/admin/_actions/bundles";
 import { AGE_LEVELS } from "@/lib/constants";
-import { DEFAULT_BUNDLE_COVER, formatAmount, isBundleFeatured, savingsPercent, slugify } from "@/lib/mock-store";
+import { extOf } from "@/lib/media-refs";
+import { formatAmount, savingsPercent, slugify } from "@/lib/mock-store";
+import { createClient } from "@/lib/supabase/client";
+import { MEDIA_BUCKET } from "@/lib/supabase/config";
 import ConfirmDialog from "./ConfirmDialog";
 
 const input = "mt-1 w-full rounded-xl border border-[#3D2C2E]/15 bg-white px-3 py-2 font-normal focus:border-[#FF6B6B] focus:outline-none focus:ring-2 focus:ring-[#FF6B6B]/20";
 const card = "space-y-4 rounded-2xl border border-[#3D2C2E]/10 bg-white p-6 shadow-sm";
 const smallButton = "inline-flex items-center gap-1 rounded-full border border-[#3D2C2E]/15 bg-white px-3 py-1.5 text-sm font-semibold hover:border-[#FF6B6B] disabled:pointer-events-none disabled:opacity-40";
-
-// Shrinks a picked image to a small JPEG data URL so it fits in localStorage.
-function shrinkImage(file, maxWidth = 640) {
-  return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new window.Image();
-    img.onload = () => {
-      const scale = Math.min(1, maxWidth / img.width);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-      resolve(canvas.toDataURL("image/jpeg", 0.8));
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(url);
-      reject(new Error("That file couldn't be read as an image."));
-    };
-    img.src = url;
-  });
-}
 
 const sum = (books, key) => books.reduce((s, b) => s + (b.isFree ? 0 : b[key]), 0);
 
@@ -96,26 +77,28 @@ function SelectedItem({ book, index, count, onMove, onRemove }) {
   );
 }
 
-/** Shared by /admin/bundles/new (no `initial`) and /admin/bundles/[id]/edit. Saves to the mock store, so the public pages update live. */
+/** Shared by /admin/bundles/new (no `initial`) and /admin/bundles/[id]/edit. Saves to Supabase through guarded server actions. */
 export default function BundleForm({ initial, books }) {
   const router = useRouter();
-  const { bundles, saveBundle, deleteBundle } = useMonetization();
   const editing = Boolean(initial);
 
   const [f, setF] = useState({
     title: initial?.title ?? "",
-    titleBn: initial?.titleBn ?? "",
+    titleBn: initial?.titleBnRaw ?? "",
     slug: initial?.slug ?? "",
     description: initial?.description ?? "",
-    descriptionBn: initial?.descriptionBn ?? "",
+    descriptionBn: initial?.descriptionBnRaw ?? "",
     ageLevel: initial?.ageLevel ?? 2,
     priceUsd: initial ? String(initial.priceUsd) : "",
     priceBdt: initial ? String(initial.priceBdt) : "",
   });
   const [slugTouched, setSlugTouched] = useState(editing); // an existing bundle's link never changes by itself
   const [published, setPublished] = useState(initial ? initial.status !== "draft" : true);
-  const [featured, setFeatured] = useState(initial ? isBundleFeatured(initial) : true);
-  const [cover, setCover] = useState(initial?.coverUrl ?? null);
+  const [featured, setFeatured] = useState(initial ? initial.featured : true);
+  const [cover, setCover] = useState(initial?.hasCover ? initial.coverUrl : null); // what the preview shows
+  const [coverFile, setCoverFile] = useState(null); // a newly picked file, uploaded on save
+  const blobUrl = useRef(null);
+  const [saving, setSaving] = useState(false);
   const [ids, setIds] = useState(initial?.bookIds ?? []);
   const [query, setQuery] = useState("");
   const [dragOver, setDragOver] = useState(false);
@@ -159,15 +142,20 @@ export default function BundleForm({ initial, books }) {
       return next;
     });
 
-  const chooseCover = async (file) => {
+  useEffect(() => () => blobUrl.current && URL.revokeObjectURL(blobUrl.current), []);
+  const chooseCover = (file) => {
     if (!file) return;
     if (!file.type.startsWith("image/")) return setError("Please choose an image file.");
-    try {
-      setCover(await shrinkImage(file));
-      setError("");
-    } catch (err) {
-      setError(err.message);
-    }
+    if (file.size > 8 * 1024 * 1024) return setError("That image is over 8 MB. Choose a smaller one.");
+    if (blobUrl.current) URL.revokeObjectURL(blobUrl.current);
+    blobUrl.current = URL.createObjectURL(file);
+    setCoverFile(file);
+    setCover(blobUrl.current);
+    setError("");
+  };
+  const removeCover = () => {
+    setCoverFile(null);
+    setCover(null);
   };
   const pickCover = (e) => {
     const file = e.target.files?.[0];
@@ -175,40 +163,64 @@ export default function BundleForm({ initial, books }) {
     chooseCover(file);
   };
 
-  const save = (e) => {
+  const save = async (e) => {
     e.preventDefault();
+    if (saving) return;
     const title = f.title.trim();
     if (!title) return setError("The English title is required.");
     if (!selected.length) return setError("Add at least one book to the bundle.");
     if (paidCount > 0 && !(usd > 0 && bdt > 0)) return setError("Enter the bundle price in both USD and BDT.");
     if (paidCount === 0 && (usd < 0 || bdt < 0)) return setError("Prices can't be negative.");
 
-    const others = bundles.filter((b) => b.id !== initial?.id);
-    const taken = new Set(others.map((b) => b.slug));
-    let slug = f.slug.replace(/^-+|-+$/g, "") || slugify(title);
-    if (taken.has(slug)) {
-      if (slugTouched) return setError(`The slug “${slug}” is already used by “${others.find((b) => b.slug === slug).title}”.`);
-      const base = slug;
-      for (let n = 2; taken.has(slug); n++) slug = `${base}-${n}`;
+    setSaving(true);
+    setError("");
+    let uploaded = null;
+    try {
+      let coverUrl = coverFile ? null : cover && cover !== blobUrl.current ? cover : null;
+      if (coverFile) {
+        // Straight from the browser to the public bucket with the admin session (Server Actions only take small JSON).
+        const supabase = createClient();
+        const path = `bundles/${crypto.randomUUID()}.${extOf(coverFile.name)}`;
+        const { error: upErr } = await supabase.storage.from(MEDIA_BUCKET).upload(path, coverFile, { contentType: coverFile.type, cacheControl: "31536000" });
+        if (upErr) throw new Error(`Couldn't upload the cover: ${upErr.message}`);
+        uploaded = path;
+        coverUrl = supabase.storage.from(MEDIA_BUCKET).getPublicUrl(path).data.publicUrl;
+      }
+      const payload = {
+        title,
+        titleBn: f.titleBn,
+        slug: f.slug,
+        description: f.description,
+        descriptionBn: f.descriptionBn,
+        coverUrl,
+        ageLevel: Number(f.ageLevel),
+        priceUsd: usd || 0,
+        priceBdt: bdt || 0,
+        featured,
+        published,
+        bookIds: ids,
+      };
+      const res = editing ? await updateBundle(initial.id, payload) : await createBundle(payload);
+      if (res?.error) throw new Error(res.error);
+      router.push("/admin/bundles");
+      router.refresh();
+    } catch (err) {
+      if (uploaded) await createClient().storage.from(MEDIA_BUCKET).remove([uploaded]); // best effort: don't leave an orphan file
+      setError(err.message || "Something went wrong. Nothing was saved.");
+      setSaving(false);
     }
+  };
 
-    saveBundle({
-      id: initial?.id ?? `bundle-${Date.now()}`,
-      slug,
-      title,
-      titleBn: f.titleBn.trim() || title,
-      description: f.description.trim(),
-      descriptionBn: f.descriptionBn.trim() || f.description.trim(),
-      coverUrl: cover || DEFAULT_BUNDLE_COVER,
-      ageLevel: Number(f.ageLevel),
-      priceUsd: usd || 0,
-      priceBdt: bdt || 0,
-      status: published ? "published" : "draft",
-      featured,
-      bookIds: ids,
-      bookSnapshots: Object.fromEntries(selected.map((b) => [b.id, b])),
-    });
+  const doDelete = async () => {
+    setSaving(true);
+    const res = await deleteBundle(initial.id);
+    if (res?.error) {
+      setSaving(false);
+      setConfirmDelete(false);
+      return setError(res.error);
+    }
     router.push("/admin/bundles");
+    router.refresh();
   };
 
   const pill = (text) => <span className="rounded-full bg-[#FF6B6B] px-2.5 py-1 text-xs font-bold text-white">{text}</span>;
@@ -333,7 +345,7 @@ export default function BundleForm({ initial, books }) {
                   Replace
                   <input type="file" accept="image/*" aria-label="Replace cover image" className="sr-only" onChange={pickCover} />
                 </label>
-                <button type="button" className={smallButton} onClick={() => setCover(null)}>Remove</button>
+                <button type="button" className={smallButton} onClick={removeCover}>Remove</button>
               </div>
             )}
             {!cover && <p className="text-xs text-[#3D2C2E]/60">No cover? A default one is used.</p>}
@@ -379,8 +391,8 @@ export default function BundleForm({ initial, books }) {
 
           <section className={card} aria-label="Actions">
             {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700">{error}</p>}
-            <button type="submit" className="w-full rounded-full bg-[#FF6B6B] px-8 py-3 font-semibold text-white hover:bg-[#E05252]">
-              {editing ? "Save Bundle" : "Create Bundle"}
+            <button type="submit" disabled={saving} className="w-full rounded-full bg-[#FF6B6B] px-8 py-3 font-semibold text-white hover:bg-[#E05252] disabled:opacity-60">
+              {saving ? "Saving…" : editing ? "Save Bundle" : "Create Bundle"}
             </button>
             <div className="flex items-center justify-between gap-3">
               <Link href="/admin/bundles" className="font-semibold hover:underline">Cancel</Link>
@@ -399,10 +411,10 @@ export default function BundleForm({ initial, books }) {
         title={editing ? `Delete “${initial.title}”?` : ""}
         confirmLabel="Delete Bundle"
         danger
-        onConfirm={() => (deleteBundle(initial.id), router.push("/admin/bundles"))}
+        onConfirm={doDelete}
         onCancel={() => setConfirmDelete(false)}
       >
-        The bundle is removed from the site right away. The books inside it are not deleted.
+        The bundle and its cover are removed from the site right away. The books inside it are not deleted. A bundle that has orders can&apos;t be deleted; unpublish it instead.
       </ConfirmDialog>
     </form>
   );

@@ -1,12 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { BookOpen, FolderOpen, Layers, Plus, Receipt } from "lucide-react";
 import { useMonetization } from "@/context/MonetizationContext";
-import { applyMirror, readAllExtras, readAllPricing } from "@/lib/book-mirror";
 import { SHOW_MOCK_CATALOG, formatAmount, getBundleStats, isBundleFeatured, mockBooks } from "@/lib/mock-store";
 import { StatusPill } from "./order-ui";
 
@@ -33,19 +32,11 @@ function Kpi({ label, icon: Icon, tint, href, children, sub }) {
 }
 
 /** Control-center summary for /admin. Orders and bundles come from the browser-side mock store, books from the database. */
-export default function AdminOverview({ books, support }) {
+export default function AdminOverview({ books }) {
   const router = useRouter();
   const { orders, bundles } = useMonetization();
-  const [mirror, setMirror] = useState(null); // browser-only pricing/status for books whose columns aren't migrated yet
-  useEffect(() => {
-    const load = () => setMirror({ pricing: readAllPricing(), extras: readAllExtras() });
-    load();
-    window.addEventListener("storage", load);
-    return () => window.removeEventListener("storage", load);
-  }, []);
-
   const stats = useMemo(() => {
-    const all = [...books.map((b) => (mirror ? applyMirror(b, support, mirror.pricing, mirror.extras) : b)), ...(SHOW_MOCK_CATALOG ? mockBooks.map((b) => ({ ...b, status: b.status ?? "published" })) : [])];
+    const all = [...books, ...(SHOW_MOCK_CATALOG ? mockBooks.map((b) => ({ ...b, status: b.status ?? "published" })) : [])];
     const published = all.filter((b) => b.status === "published");
     const cutoff = Date.now() - 30 * DAY;
     const paid = orders.filter((o) => o.status === "paid");
@@ -58,7 +49,7 @@ export default function AdminOverview({ books, support }) {
       paid: paid.length,
       pending: orders.filter((o) => o.status === "pending").length,
     };
-  }, [books, support, mirror, orders]);
+  }, [books, orders]);
 
   const liveBundles = bundles.filter((b) => b.status !== "draft");
   const orderCount = useMemo(() => {

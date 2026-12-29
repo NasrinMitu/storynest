@@ -2,6 +2,7 @@ import Image from "next/image";
 import { notFound } from "next/navigation";
 import BookActions from "@/components/BookActions";
 import BookPriceBadge from "@/components/monetization/BookPriceBadge";
+import Link from "next/link";
 import { Star } from "lucide-react";
 import { getBookWithPages } from "@/lib/books";
 import { AGE_LEVELS } from "@/lib/constants";
@@ -43,6 +44,15 @@ export default async function BookDetailsPage({ params }) {
           monetization={{ isFree: book.isFree, priceUsd: book.priceUsd, priceBdt: book.priceBdt, previewPages: book.previewPages }}
         />
         <p className="text-lg leading-relaxed">{book.description}</p>
+        {book.collectionLinks?.length > 0 && (
+          <ul aria-label="Collections" className="flex flex-wrap gap-2">
+            {book.collectionLinks.map((c) => (
+              <li key={c.id}>
+                <Link href={`/books?collection=${encodeURIComponent(c.slug)}`} className="rounded-full bg-secondary-accent/40 px-3 py-1 text-sm font-semibold hover:bg-secondary-accent/70">{c.title}</Link>
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
     </div>
   );
